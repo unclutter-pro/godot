@@ -17,9 +17,11 @@ concurrency:
   cancel-in-progress: true
 jobs:
   bake:
-    runs-on: macos-26
+    # The same machine and Xcode as in auenwacht.yml.
+    runs-on: macos-15
     timeout-minutes: 60
     env:
+      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
       EDITOR_SHA512: 3df1db4f3b3ecfaf9d759166e3129881a3cf88e3c2ad9190cbd6d7831c42826aa13aa468e71d83c27368c6fabd0f5689b6902ce3ce350e60a04ac081ae8991b5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

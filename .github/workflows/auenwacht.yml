@@ -20,7 +20,8 @@ jobs:
       matrix:
         include:
           - name: mac
-            runner: macos-26
+            # GitHub seldom has a macos-26 to spare; the older one carries the same Xcode.
+            runner: macos-15
             # As the official one, but without Vulkan (MoltenVK) and ANGLE: on Apple Silicon the game draws with Metal.
             flags: platform=macos arch=arm64 vulkan=no angle=no
             built: godot.macos.template_release.arm64
@@ -42,6 +43,7 @@ jobs:
           restore-keys: ${{ matrix.name }}-
       - name: Tools
         run: |
+          if [ "$RUNNER_OS" = macOS ]; then echo "DEVELOPER_DIR=/Applications/Xcode_26.3.app/Contents/Developer" >> "$GITHUB_ENV"; fi
           if [ "$RUNNER_OS" = Linux ]; then sudo apt-get update -q && sudo apt-get install -yq libwayland-bin; fi
           python3 -m venv "$RUNNER_TEMP/py"
           "$RUNNER_TEMP/py/bin/pip" install --quiet scons==4.11.1 'zstandard; python_version < "3.14"'
