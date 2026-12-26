@@ -43,7 +43,8 @@ jobs:
           restore-keys: ${{ matrix.name }}-
       - name: Tools
         run: |
-          if [ "$RUNNER_OS" = macOS ]; then echo "DEVELOPER_DIR=/Applications/Xcode_26.3.app/Contents/Developer" >> "$GITHUB_ENV"; fi
+          # Not by DEVELOPER_DIR: SCons does not hand it on to the compiler.
+          if [ "$RUNNER_OS" = macOS ]; then sudo xcode-select -s /Applications/Xcode_26.3.app; fi
           if [ "$RUNNER_OS" = Linux ]; then sudo apt-get update -q && sudo apt-get install -yq libwayland-bin; fi
           python3 -m venv "$RUNNER_TEMP/py"
           "$RUNNER_TEMP/py/bin/pip" install --quiet scons==4.11.1 'zstandard; python_version < "3.14"'
