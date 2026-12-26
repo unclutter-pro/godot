@@ -1,0 +1,54 @@
+# Translates the shaders of the game Auenwacht for the Mac, which only a Mac can do. The result lies at the run as artifact.
+# It belongs to ~/.cache/auenwacht-farben/Mac.zip, from where packen.sh of the game puts it into the parcel.
+name: Shaders
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Branch or commit of mxzinke/auenwacht
+        default: handwerk-und-fehde
+  push:
+    branches: ["auenwacht-*"]
+    paths: [".github/workflows/shader-backen.yml"]
+permissions:
+  contents: read
+concurrency:
+  group: shaders-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  bake:
+    runs-on: macos-26
+    timeout-minutes: 60
+    env:
+      EDITOR_SHA512: 3df1db4f3b3ecfaf9d759166e3129881a3cf88e3c2ad9190cbd6d7831c42826aa13aa468e71d83c27368c6fabd0f5689b6902ce3ce350e60a04ac081ae8991b5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: mxzinke/auenwacht
+          ref: ${{ inputs.ref || 'handwerk-und-fehde' }}
+          persist-credentials: false
+          # Shaders and tools, not the pictures and sounds.
+          sparse-checkout: |
+            spiel/werkzeug
+            spiel/bild/src
+            spiel/godot/natur
+            spiel/godot/shader
+      - name: Tools
+        run: |
+          xcodebuild -version
+          xcrun -sdk macosx metal --version || xcodebuild -downloadComponent MetalToolchain
+          curl -sfL --retry 3 -o "$RUNNER_TEMP/editor.zip" https://github.com/godotengine/godot/releases/download/4.8-stable/Godot_v4.8-stable_macos.arm64.zip
+          echo "$EDITOR_SHA512  $RUNNER_TEMP/editor.zip" | shasum -a 512 -c -
+          unzip -q "$RUNNER_TEMP/editor.zip" -d "$RUNNER_TEMP/editor"
+          echo "GODOT=$(ls -d "$RUNNER_TEMP"/editor/*.app/Contents/MacOS/* | head -1)" >> "$GITHUB_ENV"
+      - name: Bake
+        run: |
+          mkdir out
+          spiel/werkzeug/shaderbacken Mac out/Mac.zip
+          unzip -p out/Mac.zip stand.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: shader-mac
+          path: out/Mac.zip
+          if-no-files-found: error
+          retention-days: 90
