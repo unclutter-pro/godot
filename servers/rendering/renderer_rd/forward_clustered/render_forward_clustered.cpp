@@ -212,6 +212,19 @@ RID RenderForwardClustered::RenderBufferDataForwardClustered::get_color_pass_fb(
 	}
 }
 
+// Color and depth as in get_color_pass_fb() without flags, but the color is resolved into the given texture when the pass ends.
+// A resolve attachment doesn't affect render pass compatibility: pipelines made for get_color_pass_fb() can be used with it.
+RID RenderForwardClustered::RenderBufferDataForwardClustered::get_color_resolve_fb(RID p_resolve_texture) {
+	ERR_FAIL_NULL_V(render_buffers, RID());
+
+	RD::FramebufferPass pass;
+	pass.color_attachments.push_back(0);
+	pass.depth_attachment = 1;
+	pass.resolve_attachments.push_back(2);
+
+	return FramebufferCacheRD::get_singleton()->get_cache_multipass({ render_buffers->get_color_msaa(), render_buffers->get_depth_msaa(), p_resolve_texture }, { pass });
+}
+
 RID RenderForwardClustered::RenderBufferDataForwardClustered::get_depth_fb(DepthFrameBufferType p_type) {
 	ERR_FAIL_NULL_V(render_buffers, RID());
 	bool use_msaa = render_buffers->get_msaa_3d() != RSE::VIEWPORT_MSAA_DISABLED;
@@ -689,11 +702,11 @@ void RenderForwardClustered::_render_list(RenderingDevice::DrawListID p_draw_lis
 	}
 }
 
-void RenderForwardClustered::_render_list_with_draw_list(RenderListParameters *p_params, RID p_framebuffer, BitField<RD::DrawFlags> p_draw_flags, const Vector<Color> &p_clear_color_values, float p_clear_depth_value, uint32_t p_clear_stencil_value, const Rect2 &p_region) {
+void RenderForwardClustered::_render_list_with_draw_list(RenderListParameters *p_params, RID p_framebuffer, BitField<RD::DrawFlags> p_draw_flags, const Vector<Color> &p_clear_color_values, float p_clear_depth_value, uint32_t p_clear_stencil_value, const Rect2 &p_region, RID p_resolve_framebuffer) {
 	RD::FramebufferFormatID fb_format = RD::get_singleton()->framebuffer_get_format(p_framebuffer);
 	p_params->framebuffer_format = fb_format;
 
-	RD::DrawListID draw_list = RD::get_singleton()->draw_list_begin(p_framebuffer, p_draw_flags, p_clear_color_values, p_clear_depth_value, p_clear_stencil_value, p_region);
+	RD::DrawListID draw_list = RD::get_singleton()->draw_list_begin(p_resolve_framebuffer.is_valid() ? p_resolve_framebuffer : p_framebuffer, p_draw_flags, p_clear_color_values, p_clear_depth_value, p_clear_stencil_value, p_region);
 	_render_list(draw_list, fb_format, p_params, 0, p_params->element_count);
 	RD::get_singleton()->draw_list_end();
 }
@@ -2292,6 +2305,30 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 
 	RID rp_uniform_set = _setup_render_pass_uniform_set(RENDER_LIST_OPAQUE, p_render_data, is_multiview, radiance_texture, samplers, opaque_pass_uniform_buffer_index, true);
 
+	// Every pass that continues the previous one stores and loads the multisampled buffers in between, which is expensive on tile-based GPUs.
+	// Resolve at the end of the pass that draws, and draw opaque, sky and transparent in a single pass if nothing looks at the buffers in between.
+	bool plain_color_pass = rb_data.is_valid() && !is_multiview && color_pass_flags == 0 && !using_motion_pass && !rb->has_texture(RB_SCOPE_VRS, RB_TEXTURE) && p_render_data->render_region == Rect2i();
+	bool resolve_in_pass = plain_color_pass && use_msaa && GLOBAL_GET_CACHED(bool, "rendering/anti_aliasing/quality/msaa_3d_resolve_in_pass");
+	bool merge_transparent_pass = plain_color_pass && GLOBAL_GET_CACHED(bool, "rendering/renderer/merge_transparent_pass") &&
+			!scene_state.used_screen_texture && !scene_state.used_depth_texture && !scene_state.used_normal_texture && !ce_needs_normal_roughness &&
+			!debug_voxelgis && !debug_sdfgi_probes &&
+			!_compositor_effects_has_callback(p_render_data, RSE::COMPOSITOR_EFFECT_CALLBACK_TYPE_POST_OPAQUE) &&
+			!_compositor_effects_has_callback(p_render_data, RSE::COMPOSITOR_EFFECT_CALLBACK_TYPE_POST_SKY) &&
+			!_compositor_effects_has_callback(p_render_data, RSE::COMPOSITOR_EFFECT_CALLBACK_TYPE_PRE_TRANSPARENT);
+	RID opaque_color = plain_color_pass && use_msaa && !merge_transparent_pass && rb->has_texture(RB_SCOPE_BUFFERS, RB_TEX_COLOR_OPAQUE) ? rb->get_texture(RB_SCOPE_BUFFERS, RB_TEX_COLOR_OPAQUE) : RID();
+	bool resolve_opaque_in_pass = resolve_in_pass && opaque_color.is_valid() && !draw_sky && !draw_sky_fog_only;
+
+	auto transparent_pass_parameters = [&]() {
+		uint32_t transparent_pass_uniform_buffer_index = _setup_environment(p_render_data, is_reflection_probe, screen_size, screen_size, p_default_bg_color, false);
+		RID transparent_rp_uniform_set = _setup_render_pass_uniform_set(RENDER_LIST_ALPHA, p_render_data, is_multiview, radiance_texture, samplers, transparent_pass_uniform_buffer_index, true);
+
+		uint32_t transparent_color_pass_flags = (color_pass_flags | uint32_t(COLOR_PASS_FLAG_TRANSPARENT)) & ~uint32_t(COLOR_PASS_FLAG_SEPARATE_SPECULAR);
+		// Motion vectors should not be overwritten by transparent objects.
+		transparent_color_pass_flags &= ~uint32_t(COLOR_PASS_FLAG_MOTION_VECTORS);
+
+		return RenderListParameters(render_list[RENDER_LIST_ALPHA].elements.ptr(), render_list[RENDER_LIST_ALPHA].element_info.ptr(), render_list[RENDER_LIST_ALPHA].elements.size(), reverse_cull, PASS_MODE_COLOR, transparent_color_pass_flags, rb_data.is_null(), p_render_data->directional_light_soft_shadows, transparent_rp_uniform_set, get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_WIREFRAME, Vector2(), p_render_data->scene_data->lod_distance_multiplier, p_render_data->scene_data->screen_mesh_lod_threshold, p_render_data->scene_data->view_count, 0, base_specialization, !is_reflection_probe);
+	};
+
 	{
 		bool render_motion_pass = !render_list[RENDER_LIST_MOTION].elements.is_empty();
 
@@ -2313,7 +2350,25 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 			uint32_t opaque_color_pass_flags = using_motion_pass ? (color_pass_flags & ~uint32_t(COLOR_PASS_FLAG_MOTION_VECTORS)) : color_pass_flags;
 			RID opaque_framebuffer = using_motion_pass ? rb_data->get_color_pass_fb(opaque_color_pass_flags) : color_framebuffer;
 			RenderListParameters render_list_params(render_list[RENDER_LIST_OPAQUE].elements.ptr(), render_list[RENDER_LIST_OPAQUE].element_info.ptr(), render_list[RENDER_LIST_OPAQUE].elements.size(), reverse_cull, PASS_MODE_COLOR, opaque_color_pass_flags, rb_data.is_null(), p_render_data->directional_light_soft_shadows, rp_uniform_set, get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_WIREFRAME, Vector2(), p_render_data->scene_data->lod_distance_multiplier, p_render_data->scene_data->screen_mesh_lod_threshold, p_render_data->scene_data->view_count, 0, base_specialization, !is_reflection_probe);
-			_render_list_with_draw_list(&render_list_params, opaque_framebuffer, RD::DrawFlags(load_color ? RD::DRAW_DEFAULT_ALL : RD::DRAW_CLEAR_COLOR_ALL) | (depth_pre_pass ? RD::DRAW_DEFAULT_ALL : RD::DRAW_CLEAR_DEPTH), c, 0.0f, 0u, p_render_data->render_region);
+			BitField<RD::DrawFlags> opaque_draw_flags = RD::DrawFlags(load_color ? RD::DRAW_DEFAULT_ALL : RD::DRAW_CLEAR_COLOR_ALL) | (depth_pre_pass ? RD::DRAW_DEFAULT_ALL : RD::DRAW_CLEAR_DEPTH);
+
+			if (merge_transparent_pass) {
+				// Buffers can't be updated while the draw list is open.
+				RenderListParameters transparent_render_list_params = transparent_pass_parameters();
+				RD::FramebufferFormatID fb_format = RD::get_singleton()->framebuffer_get_format(opaque_framebuffer);
+				render_list_params.framebuffer_format = fb_format;
+				transparent_render_list_params.framebuffer_format = fb_format;
+
+				RD::DrawListID draw_list = RD::get_singleton()->draw_list_begin(resolve_in_pass ? rb_data->get_color_resolve_fb(rb->get_internal_texture()) : opaque_framebuffer, opaque_draw_flags, c, 0.0f, 0u);
+				_render_list(draw_list, fb_format, &render_list_params, 0, render_list_params.element_count);
+				if (draw_sky || draw_sky_fog_only) {
+					sky.draw_sky(draw_list, rb, p_render_data->environment, color_only_framebuffer, time, sky_luminance_multiplier, sky_brightness_multiplier);
+				}
+				_render_list(draw_list, fb_format, &transparent_render_list_params, 0, transparent_render_list_params.element_count);
+				RD::get_singleton()->draw_list_end();
+			} else {
+				_render_list_with_draw_list(&render_list_params, opaque_framebuffer, opaque_draw_flags, c, 0.0f, 0u, p_render_data->render_region, resolve_opaque_in_pass ? rb_data->get_color_resolve_fb(opaque_color) : RID());
+			}
 		}
 
 		RD::get_singleton()->draw_command_end_label();
@@ -2385,7 +2440,7 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 		_debug_sdfgi_probes(rb, color_only_framebuffer, p_render_data->scene_data->view_count, cms);
 	}
 
-	if (draw_sky || draw_sky_fog_only) {
+	if ((draw_sky || draw_sky_fog_only) && !merge_transparent_pass) {
 		RENDER_TIMESTAMP("Render Sky");
 
 		RD::get_singleton()->draw_command_begin_label("Draw Sky");
@@ -2399,6 +2454,10 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 
 	if (use_msaa) {
 		RENDER_TIMESTAMP("Resolve MSAA");
+
+		if (opaque_color.is_valid() && !resolve_opaque_in_pass) {
+			RD::get_singleton()->texture_resolve_multisample(rb->get_color_msaa(), opaque_color);
+		}
 
 		if (scene_state.used_screen_texture || using_separate_specular || ce_pre_transparent_resolved_color) {
 			for (uint32_t v = 0; v < rb->get_view_count(); v++) {
@@ -2502,23 +2561,15 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 
 	RENDER_TIMESTAMP("Render 3D Transparent Pass");
 
-	RD::get_singleton()->draw_command_begin_label("Render 3D Transparent Pass");
+	if (!merge_transparent_pass) {
+		RD::get_singleton()->draw_command_begin_label("Render 3D Transparent Pass");
 
-	uint32_t transparent_pass_uniform_buffer_index = _setup_environment(p_render_data, is_reflection_probe, screen_size, screen_size, p_default_bg_color, false);
+		RenderListParameters render_list_params = transparent_pass_parameters();
+		RID alpha_framebuffer = rb_data.is_valid() ? rb_data->get_color_pass_fb(render_list_params.color_pass_flags) : color_only_framebuffer;
+		_render_list_with_draw_list(&render_list_params, alpha_framebuffer, RD::DRAW_DEFAULT_ALL, Vector<Color>(), 0.0f, 0u, p_render_data->render_region, resolve_in_pass ? rb_data->get_color_resolve_fb(rb->get_internal_texture()) : RID());
 
-	rp_uniform_set = _setup_render_pass_uniform_set(RENDER_LIST_ALPHA, p_render_data, is_multiview, radiance_texture, samplers, transparent_pass_uniform_buffer_index, true);
-
-	{
-		uint32_t transparent_color_pass_flags = (color_pass_flags | uint32_t(COLOR_PASS_FLAG_TRANSPARENT)) & ~uint32_t(COLOR_PASS_FLAG_SEPARATE_SPECULAR);
-		// Motion vectors should not be overwritten by transparent objects.
-		transparent_color_pass_flags &= ~uint32_t(COLOR_PASS_FLAG_MOTION_VECTORS);
-
-		RID alpha_framebuffer = rb_data.is_valid() ? rb_data->get_color_pass_fb(transparent_color_pass_flags) : color_only_framebuffer;
-		RenderListParameters render_list_params(render_list[RENDER_LIST_ALPHA].elements.ptr(), render_list[RENDER_LIST_ALPHA].element_info.ptr(), render_list[RENDER_LIST_ALPHA].elements.size(), reverse_cull, PASS_MODE_COLOR, transparent_color_pass_flags, rb_data.is_null(), p_render_data->directional_light_soft_shadows, rp_uniform_set, get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_WIREFRAME, Vector2(), p_render_data->scene_data->lod_distance_multiplier, p_render_data->scene_data->screen_mesh_lod_threshold, p_render_data->scene_data->view_count, 0, base_specialization, !is_reflection_probe);
-		_render_list_with_draw_list(&render_list_params, alpha_framebuffer, RD::DRAW_DEFAULT_ALL, Vector<Color>(), 0.0f, 0u, p_render_data->render_region);
+		RD::get_singleton()->draw_command_end_label();
 	}
-
-	RD::get_singleton()->draw_command_end_label();
 
 	if (rb_data.is_valid() && use_msaa) {
 		RENDER_TIMESTAMP("> Resolve MSAA (Post-Transparent)");
@@ -2530,8 +2581,10 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 		bool resolve_velocity_buffer = (using_taa || using_upscaling || ce_needs_motion_vectors) && rb->has_velocity_buffer(true);
 
 		RENDER_TIMESTAMP("Resolve Color");
-		for (uint32_t v = 0; v < rb->get_view_count(); v++) {
-			RD::get_singleton()->texture_resolve_multisample(rb->get_color_msaa(v), rb->get_internal_texture(v));
+		if (!resolve_in_pass) {
+			for (uint32_t v = 0; v < rb->get_view_count(); v++) {
+				RD::get_singleton()->texture_resolve_multisample(rb->get_color_msaa(v), rb->get_internal_texture(v));
+			}
 		}
 		if (resolve_transparent_depth) {
 			RENDER_TIMESTAMP("Resolve Depth");

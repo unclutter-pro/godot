@@ -254,6 +254,14 @@ Ref<RenderSceneBuffers> RendererSceneRenderRD::render_buffers_create() {
 	return rb;
 }
 
+bool RendererSceneRenderRD::_compositor_effects_has_callback(const RenderDataRD *p_render_data, RSE::CompositorEffectCallbackType p_callback_type) {
+	if (p_render_data->compositor.is_null() || p_render_data->reflection_probe.is_valid()) {
+		return false;
+	}
+
+	return !RendererCompositorStorage::get_singleton()->compositor_get_compositor_effects(p_render_data->compositor, p_callback_type, true).is_empty();
+}
+
 bool RendererSceneRenderRD::_compositor_effects_has_flag(const RenderDataRD *p_render_data, RSE::CompositorEffectFlags p_flag, RSE::CompositorEffectCallbackType p_callback_type) {
 	RendererCompositorStorage *comp_storage = RendererCompositorStorage::get_singleton();
 
