@@ -50,6 +50,8 @@ jobs:
       - name: Build
         env:
           FLAGS: ${{ matrix.flags }}
+          # 4.8-stable. Shaders baked by the official editor carry it in their keys, see methods.py.
+          GODOT_SHADER_HASH: 6b1d9928daae3867beddb1110a99468b4b09cf34
         run: scons $FLAGS target=template_release production=yes debug_symbols=no accesskit=yes cache_path="$GITHUB_WORKSPACE/.scons_cache" cache_limit=4 redirect_build_objects=no
       - name: Pack
         env:

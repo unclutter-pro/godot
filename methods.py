@@ -216,7 +216,8 @@ def get_git_info():
             pass
 
     return {
-        "git_hash": git_hash,
+        # Part of the key of every translated shader. This fork changes no shader, so what the official editor baked fits as well.
+        "git_hash": os.environ.get("GODOT_SHADER_HASH") or git_hash,
         "git_timestamp": git_timestamp,
     }
 
