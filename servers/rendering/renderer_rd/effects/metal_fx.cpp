@@ -109,7 +109,7 @@ MFXSpatialContext *MFXSpatialEffect::create_context(CreateParams p_params) const
 
 	desc->setColorTextureFormat((MTL::PixelFormat)pf.getMTLPixelFormat(p_params.input_format));
 	desc->setOutputTextureFormat((MTL::PixelFormat)pf.getMTLPixelFormat(p_params.output_format));
-	desc->setColorProcessingMode(MTLFX::SpatialScalerColorProcessingModeLinear);
+	desc->setColorProcessingMode(p_params.linear ? MTLFX::SpatialScalerColorProcessingModeLinear : MTLFX::SpatialScalerColorProcessingModePerceptual);
 
 	MFXSpatialContext *context = memnew(MFXSpatialContext);
 	context->scaler = desc->newSpatialScaler(dev);

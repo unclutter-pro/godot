@@ -275,6 +275,7 @@ void RenderSceneBuffersRD::ensure_mfx(RendererRD::MFXSpatialEffect *p_effect) {
 		.output_size = target_size,
 		.input_format = get_base_data_format(),
 		.output_format = output_format,
+		.linear = texture_storage->render_target_is_using_hdr(render_target),
 	};
 
 	mfx_spatial_context = p_effect->create_context(params);

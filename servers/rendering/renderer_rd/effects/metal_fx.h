@@ -83,6 +83,8 @@ public:
 		Vector2i output_size;
 		RDD::DataFormat input_format;
 		RDD::DataFormat output_format;
+		// Whether the picture is still linear. Tonemapping leaves it in sRGB unless the render target is HDR.
+		bool linear;
 	};
 
 	MFXSpatialContext *create_context(CreateParams p_params) const;
