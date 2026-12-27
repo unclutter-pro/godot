@@ -48,6 +48,8 @@ public:
 		SHADER_GROUP_ADVANCED,
 		SHADER_GROUP_MULTIVIEW,
 		SHADER_GROUP_ADVANCED_MULTIVIEW,
+		SHADER_GROUP_COLOR, // Plain color pass in full precision.
+		SHADER_GROUP_COLOR_FP16, // Plain color pass with half precision in the fragment stage.
 	};
 
 	// Not an enum because these values are constants that are processed as numbers
@@ -73,6 +75,9 @@ public:
 		SHADER_COLOR_PASS_FLAG_MOTION_VECTORS = 1 << 4,
 		SHADER_COLOR_PASS_FLAG_COUNT = 1 << 5
 	};
+
+	// The plain color pass in half precision comes after all others, first without and then with SHADER_COLOR_PASS_FLAG_UBERSHADER.
+	constexpr static uint16_t SHADER_VERSION_COLOR_PASS_FP16 = ShaderVersion::SHADER_VERSION_COLOR_PASS * 2 + SHADER_COLOR_PASS_FLAG_COUNT;
 
 	enum PipelineVersion {
 		PIPELINE_VERSION_DEPTH_PASS,
@@ -222,7 +227,7 @@ public:
 
 		RID version;
 
-		static const uint32_t VERTEX_INPUT_MASKS_SIZE = ShaderVersion::SHADER_VERSION_COLOR_PASS * 2 + SHADER_COLOR_PASS_FLAG_COUNT;
+		static const uint32_t VERTEX_INPUT_MASKS_SIZE = SHADER_VERSION_COLOR_PASS_FP16 + 2;
 		std::atomic<uint64_t> vertex_input_masks[VERTEX_INPUT_MASKS_SIZE] = {};
 
 		Vector<ShaderCompiler::GeneratedCode::Texture> texture_uniforms;
@@ -350,6 +355,7 @@ public:
 	ShaderCompiler compiler;
 	bool emulate_point_size = false;
 	bool depth_prepass_enabled = false;
+	bool use_fp16 = false;
 
 	RID default_shader;
 	RID default_material;
@@ -385,6 +391,7 @@ public:
 
 	void init(const String p_defines);
 	void set_default_specialization(const ShaderSpecialization &p_specialization);
+	void set_use_fp16(bool p_enable);
 	void enable_multiview_shader_group();
 	void enable_advanced_shader_group(bool p_needs_multiview = false);
 	bool is_multiview_shader_group_enabled() const;

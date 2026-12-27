@@ -319,6 +319,10 @@ uint16_t SceneShaderForwardClustered::ShaderData::_get_shader_version(PipelineVe
 				shader_flags |= SHADER_COLOR_PASS_FLAG_MULTIVIEW;
 			}
 
+			if (SceneShaderForwardClustered::singleton->use_fp16 && (shader_flags & ~SHADER_COLOR_PASS_FLAG_UBERSHADER) == 0) {
+				return SHADER_VERSION_COLOR_PASS_FP16 + shader_flags;
+			}
+
 			return ShaderVersion::SHADER_VERSION_COLOR_PASS * 2 + shader_flags;
 		} break;
 		default: {
@@ -643,6 +647,7 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 	emulate_point_size = !RD::get_singleton()->has_feature(RD::SUPPORTS_POINT_SIZE);
 
 	depth_prepass_enabled = GLOBAL_GET("rendering/driver/depth_prepass/enable");
+	use_fp16 = GLOBAL_GET("rendering/shading/half_precision") && RD::get_singleton()->has_feature(RD::SUPPORTS_HALF_FLOAT);
 
 	{
 		Vector<ShaderRD::VariantDefine> shader_versions;
@@ -676,7 +681,7 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 			}
 
 			// Assign a group based on what features this pass contains.
-			ShaderGroup group = SHADER_GROUP_BASE;
+			ShaderGroup group = SHADER_GROUP_COLOR;
 			bool advanced_group = (i & SHADER_COLOR_PASS_FLAG_SEPARATE_SPECULAR) || (i & SHADER_COLOR_PASS_FLAG_LIGHTMAP) || (i & SHADER_COLOR_PASS_FLAG_MOTION_VECTORS);
 			bool multiview_group = i & SHADER_COLOR_PASS_FLAG_MULTIVIEW;
 			if (advanced_group && multiview_group) {
@@ -687,8 +692,12 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 				group = SHADER_GROUP_MULTIVIEW;
 			}
 
-			shader_versions.push_back(ShaderRD::VariantDefine(group, version, false));
+			shader_versions.push_back(ShaderRD::VariantDefine(group, version, group == SHADER_GROUP_COLOR && !use_fp16));
 		}
+
+		// SHADER_VERSION_COLOR_PASS_FP16
+		shader_versions.push_back(ShaderRD::VariantDefine(SHADER_GROUP_COLOR_FP16, "\n#define EXPLICIT_FP16\n", use_fp16));
+		shader_versions.push_back(ShaderRD::VariantDefine(SHADER_GROUP_COLOR_FP16, "\n#define EXPLICIT_FP16\n#define UBERSHADER\n", use_fp16));
 
 		Vector<uint64_t> dynamic_buffers;
 		dynamic_buffers.push_back(ShaderRD::DynamicBuffer::encode(RenderForwardClustered::RENDER_PASS_UNIFORM_SET, 2));
@@ -1030,6 +1039,21 @@ void fragment() {
 
 void SceneShaderForwardClustered::set_default_specialization(const ShaderSpecialization &p_specialization) {
 	default_specialization = p_specialization;
+
+	for (ShaderData &shader_data : shader_list) {
+		shader_data.pipeline_hash_map.clear_pipelines();
+	}
+}
+
+void SceneShaderForwardClustered::set_use_fp16(bool p_enable) {
+	p_enable = p_enable && RD::get_singleton()->has_feature(RD::SUPPORTS_HALF_FLOAT);
+	if (use_fp16 == p_enable) {
+		return;
+	}
+
+	// The first switch compiles all shaders again, later ones only pipelines.
+	shader.enable_group(p_enable ? SHADER_GROUP_COLOR_FP16 : SHADER_GROUP_COLOR);
+	use_fp16 = p_enable;
 
 	for (ShaderData &shader_data : shader_list) {
 		shader_data.pipeline_hash_map.clear_pipelines();

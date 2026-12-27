@@ -1,3 +1,8 @@
+// Precision of alpha. A renderer whose depth prepass is not in half precision has to define this as float: coverage must be the same in both.
+#ifndef alpha_float
+#define alpha_float half
+#endif
+
 #ifdef ALPHA_HASH_USED
 
 float hash_2d(vec2 p) {
@@ -9,7 +14,7 @@ float hash_3d(vec3 p) {
 	return hash_2d(vec2(hash_2d(p.xy), p.z));
 }
 
-half compute_alpha_hash_threshold(vec3 pos, float hash_scale) {
+alpha_float compute_alpha_hash_threshold(vec3 pos, float hash_scale) {
 	vec3 dx = dFdx(pos);
 	vec3 dy = dFdy(pos);
 
@@ -35,24 +40,24 @@ half compute_alpha_hash_threshold(vec3 pos, float hash_scale) {
 	float alpha_hash_threshold =
 			(a_interp < (1.0 - min_lerp)) ? ((a_interp < min_lerp) ? cases.x : cases.y) : cases.z;
 
-	return half(clamp(alpha_hash_threshold, 0.00001, 1.0));
+	return alpha_float(clamp(alpha_hash_threshold, 0.00001, 1.0));
 }
 
 #endif // ALPHA_HASH_USED
 
 #ifdef ALPHA_ANTIALIASING_EDGE_USED
 
-half calc_mip_level(vec2 texture_coord) {
+alpha_float calc_mip_level(vec2 texture_coord) {
 	vec2 dx = dFdx(texture_coord);
 	vec2 dy = dFdy(texture_coord);
 	float delta_max_sqr = max(dot(dx, dx), dot(dy, dy));
-	return max(half(0.0), half(0.5) * half(log2(delta_max_sqr)));
+	return max(alpha_float(0.0), alpha_float(0.5) * alpha_float(log2(delta_max_sqr)));
 }
 
-half compute_alpha_antialiasing_edge(half input_alpha, vec2 texture_coord, half alpha_edge) {
-	input_alpha *= half(1.0) + calc_mip_level(texture_coord) * half(0.25);
-	input_alpha = (input_alpha - alpha_edge) / max(fwidth(input_alpha), half(0.0001)) + half(0.5);
-	return clamp(input_alpha, half(0.0), half(1.0));
+alpha_float compute_alpha_antialiasing_edge(alpha_float input_alpha, vec2 texture_coord, alpha_float alpha_edge) {
+	input_alpha *= alpha_float(1.0) + calc_mip_level(texture_coord) * alpha_float(0.25);
+	input_alpha = (input_alpha - alpha_edge) / max(fwidth(input_alpha), alpha_float(0.0001)) + alpha_float(0.5);
+	return clamp(input_alpha, alpha_float(0.0), alpha_float(1.0));
 }
 
 #endif // ALPHA_ANTIALIASING_USED

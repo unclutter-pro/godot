@@ -173,7 +173,7 @@ layout(constant_id = 2) const bool sc_emulate_point_size = false;
 
 #endif
 
-#define REFLECTION_MULTIPLIER 1.0
+#define REFLECTION_MULTIPLIER half(1.0)
 
 #define SDFGI_MAX_CASCADES 8
 

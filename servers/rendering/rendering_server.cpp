@@ -3773,6 +3773,7 @@ void RenderingServer::init() {
 	GLOBAL_DEF("rendering/anti_aliasing/quality/use_debanding", false);
 	GLOBAL_DEF("rendering/anti_aliasing/quality/msaa_3d_resolve_in_pass", true);
 	GLOBAL_DEF("rendering/renderer/merge_transparent_pass", true);
+	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/shading/half_precision", PROPERTY_HINT_ENUM, "Disabled,Lighting"), 0);
 
 	{
 		String mode_hints;

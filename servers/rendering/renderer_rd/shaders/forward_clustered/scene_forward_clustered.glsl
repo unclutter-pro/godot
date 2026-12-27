@@ -5,6 +5,10 @@
 #VERSION_DEFINES
 
 /* Include half precision types. */
+#ifdef EXPLICIT_FP16
+// Positions must match the depth passes to the last bit, so the vertex stage always stays at full precision.
+#undef EXPLICIT_FP16
+#endif
 #include "../half_inc.glsl"
 #include "scene_forward_clustered_inc.glsl"
 
@@ -1037,6 +1041,7 @@ layout(location = 0) out vec4 frag_color;
 layout(location = 2) out vec2 motion_vector;
 #endif
 
+#define alpha_float float
 #include "../scene_forward_aa_inc.glsl"
 
 #if !defined(MODE_RENDER_DEPTH) && !defined(MODE_UNSHADED)
@@ -1677,9 +1682,10 @@ void fragment_shader(in SceneData scene_data) {
 #endif
 	//apply energy conservation
 
-	vec3 direct_specular_light = vec3(0.0, 0.0, 0.0);
+	half alpha_half = half(alpha); // The light functions may write it. The scissor test above keeps full precision, as in the depth pass.
+	hvec3 direct_specular_light = hvec3(0.0);
 	vec3 indirect_specular_light = vec3(0.0, 0.0, 0.0);
-	vec3 diffuse_light = vec3(0.0, 0.0, 0.0);
+	hvec3 diffuse_light = hvec3(0.0);
 	vec3 ambient_light = vec3(0.0, 0.0, 0.0);
 #ifndef MODE_UNSHADED
 	// Used in regular draw pass and when drawing SDFs for SDFGI and materials for VoxelGI.
@@ -1898,31 +1904,31 @@ void fragment_shader(in SceneData scene_data) {
 						specular_irradiance *= lightmaps.data[ofs].exposure_normalization;
 						vec3 specular_light_color = max(specular_irradiance, vec3(0.0)) / max(NdotL, 0.1);
 
-						vec3 f0 = F0(metallic, specular, albedo);
+						hvec3 f0 = F0(half(metallic), half(specular), hvec3(albedo));
 
-						vec3 diffuse_light_discarded = diffuse_light;
+						hvec3 diffuse_light_discarded = diffuse_light;
 						float directionality = clamp(l1_len / l0_luminance, 0.0, 1.0);
 						float specular_intensity = directionality * lightmaps.data[ofs].normal_xform_and_specular_intensity[0][3] * 2.0;
 
-						light_compute(normal, L_view, view, 0.0, specular_light_color, true, 1.0, f0, roughness, metallic, specular_intensity, albedo, alpha, screen_uv, energy_compensation,
+						light_compute(hvec3(normal), hvec3(L_view), hvec3(view), half(0.0), hvec3(specular_light_color), true, half(1.0), f0, half(roughness), half(metallic), half(specular_intensity), hvec3(albedo), alpha_half, screen_uv, hvec3(energy_compensation),
 #ifdef LIGHT_BACKLIGHT_USED
-								backlight,
+								hvec3(backlight),
 #endif
 #ifdef LIGHT_TRANSMITTANCE_USED
-								transmittance_color,
-								transmittance_depth,
-								transmittance_boost,
-								0.0,
+								hvec4(transmittance_color),
+								half(transmittance_depth),
+								half(transmittance_boost),
+								half(0.0),
 #endif
 #ifdef LIGHT_RIM_USED
-								rim, rim_tint,
+								half(rim), half(rim_tint),
 #endif
 #ifdef LIGHT_CLEARCOAT_USED
-								clearcoat, clearcoat_roughness, geo_normal,
+								half(clearcoat), half(clearcoat_roughness), hvec3(geo_normal),
 #endif // LIGHT_CLEARCOAT_USED
 #ifdef LIGHT_ANISOTROPY_USED
-								binormal,
-								tangent, anisotropy,
+								hvec3(binormal),
+								hvec3(tangent), half(anisotropy),
 #endif
 								diffuse_light_discarded,
 								direct_specular_light);
@@ -2105,10 +2111,10 @@ void fragment_shader(in SceneData scene_data) {
 
 	{ // process reflections
 
-		vec4 reflection_accum = vec4(0.0, 0.0, 0.0, 0.0);
-		vec4 ambient_accum = vec4(0.0, 0.0, 0.0, 0.0);
+		hvec4 reflection_accum = hvec4(0.0);
+		hvec4 ambient_accum = hvec4(0.0);
 #ifdef LIGHT_CLEARCOAT_USED
-		vec4 cc_reflection_accum = vec4(0.0, 0.0, 0.0, 0.0);
+		hvec4 cc_reflection_accum = hvec4(0.0);
 #endif
 
 		uint cluster_reflection_offset = cluster_offset + implementation_data.cluster_type_size * 4;
@@ -2165,25 +2171,25 @@ void fragment_shader(in SceneData scene_data) {
 				}
 #endif // LIGHT_CLEARCOAT_USED
 
-				reflection_process(reflection_index, vertex, ref_vec, normal, roughness, ambient_light,
+				reflection_process(reflection_index, vertex, hvec3(ref_vec), hvec3(normal), half(roughness), hvec3(ambient_light),
 #ifdef LIGHT_CLEARCOAT_USED
-						cc_ref_vec, mix(0.001, 0.1, clearcoat_roughness), cc_reflection_accum,
+						hvec3(cc_ref_vec), half(mix(0.001, 0.1, clearcoat_roughness)), cc_reflection_accum,
 #endif
 						ambient_accum, reflection_accum);
 			}
 		}
 
 		if (ambient_accum.a < 1.0) {
-			ambient_accum.rgb = ambient_light * (1.0 - ambient_accum.a) + ambient_accum.rgb;
+			ambient_accum.rgb = hvec3(ambient_light * (1.0 - ambient_accum.a) + ambient_accum.rgb);
 		}
 
 		if (reflection_accum.a < 1.0) {
-			reflection_accum.rgb = indirect_specular_light * (1.0 - reflection_accum.a) + reflection_accum.rgb;
+			reflection_accum.rgb = hvec3(indirect_specular_light * (1.0 - reflection_accum.a) + reflection_accum.rgb);
 		}
 
 #ifdef LIGHT_CLEARCOAT_USED
 		if (cc_reflection_accum.a < 1.0) {
-			cc_reflection_accum.rgb = cc_specular_light * (1.0 - cc_reflection_accum.a) + cc_reflection_accum.rgb;
+			cc_reflection_accum.rgb = hvec3(cc_specular_light * (1.0 - cc_reflection_accum.a) + cc_reflection_accum.rgb);
 		}
 #endif
 
@@ -2314,14 +2320,14 @@ void fragment_shader(in SceneData scene_data) {
 	ao = mix(1.0, ao, ao_light_affect);
 
 	//this saves some VGPRs
-	vec3 f0 = F0(metallic, specular, albedo);
+	hvec3 f0 = F0(half(metallic), half(specular), hvec3(albedo));
 
 #ifdef LIGHT_CLEARCOAT_USED
 	// The base layer's f0 is computed assuming an interface from air to an IOR
 	// of 1.5, but the clear coat layer forms an interface from IOR 1.5 to IOR
 	// 1.5. We recompute f0 by first computing its IOR, then reconverting to f0
 	// by using the correct interface
-	f0 = mix(f0, f0_Clear_Coat_To_Surface(f0), clearcoat);
+	f0 = mix(f0, f0_Clear_Coat_To_Surface(f0), half(clearcoat));
 #endif
 
 #ifndef AMBIENT_LIGHT_DISABLED
@@ -2366,8 +2372,8 @@ void fragment_shader(in SceneData scene_data) {
 #if !defined(MODE_RENDER_DEPTH) && !defined(MODE_UNSHADED)
 
 #ifdef USE_VERTEX_LIGHTING
-	diffuse_light += diffuse_light_interp.rgb;
-	direct_specular_light += specular_light_interp.rgb * f0;
+	diffuse_light += hvec3(diffuse_light_interp.rgb);
+	direct_specular_light += hvec3(specular_light_interp.rgb) * f0;
 #endif
 
 	{ // Directional light.
@@ -2619,8 +2625,8 @@ void fragment_shader(in SceneData scene_data) {
 #endif
 
 #ifdef USE_VERTEX_LIGHTING
-					diffuse_light *= mix(1.0, shadow, diffuse_light_interp.a);
-					direct_specular_light *= mix(1.0, shadow, specular_light_interp.a);
+					diffuse_light *= half(mix(1.0, shadow, diffuse_light_interp.a));
+					direct_specular_light *= half(mix(1.0, shadow, specular_light_interp.a));
 #endif
 
 #undef BIAS_FUNC
@@ -2649,8 +2655,8 @@ void fragment_shader(in SceneData scene_data) {
 		} else { // shadowmask_mode == LIGHTMAP_SHADOWMASK_MODE_ONLY
 
 #ifdef USE_VERTEX_LIGHTING
-			diffuse_light *= mix(1.0, shadowmask, diffuse_light_interp.a);
-			direct_specular_light *= mix(1.0, shadowmask, specular_light_interp.a);
+			diffuse_light *= half(mix(1.0, shadowmask, diffuse_light_interp.a));
+			direct_specular_light *= half(mix(1.0, shadowmask, specular_light_interp.a));
 #endif
 
 			shadow0 |= uint(clamp(shadowmask * 255.0, 0.0, 255.0));
@@ -2736,7 +2742,7 @@ void fragment_shader(in SceneData scene_data) {
 			shadow = mix(1.0, shadow, directional_lights.data[i].shadow_opacity);
 #endif
 
-			blur_shadow(shadow);
+			blur_shadow(half(shadow));
 
 #ifdef DEBUG_DRAW_PSSM_SPLITS
 			vec3 tint = vec3(1.0);
@@ -2755,31 +2761,31 @@ void fragment_shader(in SceneData scene_data) {
 
 			float size_A = sc_use_directional_soft_shadows() ? directional_lights.data[i].size : 0.0;
 
-			light_compute(normal, directional_lights.data[i].direction, normalize(view), size_A,
+			light_compute(hvec3(normal), hvec3(directional_lights.data[i].direction), hvec3(normalize(view)), half(size_A),
 #ifndef DEBUG_DRAW_PSSM_SPLITS
-					directional_lights.data[i].color * directional_lights.data[i].energy,
+					hvec3(directional_lights.data[i].color * directional_lights.data[i].energy),
 #else
-					directional_lights.data[i].color * directional_lights.data[i].energy * tint,
+					hvec3(directional_lights.data[i].color * directional_lights.data[i].energy * tint),
 #endif
-					true, shadow, f0, roughness, metallic, directional_lights.data[i].specular, albedo, alpha, screen_uv, energy_compensation,
+					true, half(shadow), f0, half(roughness), half(metallic), half(directional_lights.data[i].specular), hvec3(albedo), alpha_half, screen_uv, hvec3(energy_compensation),
 #ifdef LIGHT_BACKLIGHT_USED
-					backlight,
+					hvec3(backlight),
 #endif
 #ifdef LIGHT_TRANSMITTANCE_USED
-					transmittance_color,
-					transmittance_depth,
-					transmittance_boost,
-					transmittance_z,
+					hvec4(transmittance_color),
+					half(transmittance_depth),
+					half(transmittance_boost),
+					half(transmittance_z),
 #endif
 #ifdef LIGHT_RIM_USED
-					rim, rim_tint,
+					half(rim), half(rim_tint),
 #endif
 #ifdef LIGHT_CLEARCOAT_USED
-					clearcoat, clearcoat_roughness, geo_normal,
+					half(clearcoat), half(clearcoat_roughness), hvec3(geo_normal),
 #endif // LIGHT_CLEARCOAT_USED
 #ifdef LIGHT_ANISOTROPY_USED
-					binormal,
-					tangent, anisotropy,
+					hvec3(binormal),
+					hvec3(tangent), half(anisotropy),
 #endif
 					diffuse_light,
 					direct_specular_light);
@@ -2825,24 +2831,24 @@ void fragment_shader(in SceneData scene_data) {
 					continue; // Statically baked light and object uses lightmap, skip
 				}
 
-				light_process_omni(light_index, vertex, view, normal, vertex_ddx, vertex_ddy, f0, roughness, metallic, scene_data.taa_frame_count, albedo, alpha, screen_uv, energy_compensation,
+				light_process_omni(light_index, vertex, hvec3(view), hvec3(normal), vertex_ddx, vertex_ddy, f0, half(roughness), half(metallic), scene_data.taa_frame_count, hvec3(albedo), alpha_half, screen_uv, hvec3(energy_compensation),
 #ifdef LIGHT_BACKLIGHT_USED
-						backlight,
+						hvec3(backlight),
 #endif
 #ifdef LIGHT_TRANSMITTANCE_USED
-						transmittance_color,
-						transmittance_depth,
-						transmittance_boost,
+						hvec4(transmittance_color),
+						half(transmittance_depth),
+						half(transmittance_boost),
 #endif
 #ifdef LIGHT_RIM_USED
-						rim,
-						rim_tint,
+						half(rim),
+						half(rim_tint),
 #endif
 #ifdef LIGHT_CLEARCOAT_USED
-						clearcoat, clearcoat_roughness, geo_normal,
+						half(clearcoat), half(clearcoat_roughness), hvec3(geo_normal),
 #endif // LIGHT_CLEARCOAT_USED
 #ifdef LIGHT_ANISOTROPY_USED
-						binormal, tangent, anisotropy,
+						hvec3(binormal), hvec3(tangent), half(anisotropy),
 #endif
 						diffuse_light, direct_specular_light);
 			}
@@ -2886,24 +2892,24 @@ void fragment_shader(in SceneData scene_data) {
 					continue; // Statically baked light and object uses lightmap, skip
 				}
 
-				light_process_spot(light_index, vertex, view, normal, vertex_ddx, vertex_ddy, f0, roughness, metallic, scene_data.taa_frame_count, albedo, alpha, screen_uv, energy_compensation,
+				light_process_spot(light_index, vertex, hvec3(view), hvec3(normal), vertex_ddx, vertex_ddy, f0, half(roughness), half(metallic), scene_data.taa_frame_count, hvec3(albedo), alpha_half, screen_uv, hvec3(energy_compensation),
 #ifdef LIGHT_BACKLIGHT_USED
-						backlight,
+						hvec3(backlight),
 #endif
 #ifdef LIGHT_TRANSMITTANCE_USED
-						transmittance_color,
-						transmittance_depth,
-						transmittance_boost,
+						hvec4(transmittance_color),
+						half(transmittance_depth),
+						half(transmittance_boost),
 #endif
 #ifdef LIGHT_RIM_USED
-						rim,
-						rim_tint,
+						half(rim),
+						half(rim_tint),
 #endif
 #ifdef LIGHT_CLEARCOAT_USED
-						clearcoat, clearcoat_roughness, geo_normal,
+						half(clearcoat), half(clearcoat_roughness), hvec3(geo_normal),
 #endif // LIGHT_CLEARCOAT_USED
 #ifdef LIGHT_ANISOTROPY_USED
-						binormal, tangent, anisotropy,
+						hvec3(binormal), hvec3(tangent), half(anisotropy),
 #endif
 						diffuse_light, direct_specular_light);
 			}
@@ -2947,30 +2953,34 @@ void fragment_shader(in SceneData scene_data) {
 					continue; // Statically baked light and object uses lightmap, skip
 				}
 
-				light_process_area(light_index, vertex, view, normal, vertex_ddx, vertex_ddy, f0, roughness, metallic, scene_data.taa_frame_count, albedo, alpha, screen_uv, energy_compensation,
+				light_process_area(light_index, vertex, hvec3(view), hvec3(normal), vertex_ddx, vertex_ddy, f0, half(roughness), half(metallic), scene_data.taa_frame_count, hvec3(albedo), alpha_half, screen_uv, hvec3(energy_compensation),
 #ifdef LIGHT_BACKLIGHT_USED
-						backlight,
+						hvec3(backlight),
 #endif
 #ifdef LIGHT_TRANSMITTANCE_USED
-						transmittance_color,
-						transmittance_depth,
-						transmittance_boost,
+						hvec4(transmittance_color),
+						half(transmittance_depth),
+						half(transmittance_boost),
 #endif
 #ifdef LIGHT_RIM_USED
-						rim,
-						rim_tint,
+						half(rim),
+						half(rim_tint),
 #endif
 #ifdef LIGHT_CLEARCOAT_USED
-						clearcoat, clearcoat_roughness, geo_normal,
+						half(clearcoat), half(clearcoat_roughness), hvec3(geo_normal),
 #endif
 #ifdef LIGHT_ANISOTROPY_USED
-						binormal, tangent, anisotropy,
+						hvec3(binormal), hvec3(tangent), half(anisotropy),
 #endif
 						diffuse_light, direct_specular_light);
 			}
 		}
 	}
 #endif // !USE_VERTEX_LIGHTING
+
+#if defined(USE_SHADOW_TO_OPACITY) || defined(LIGHT_CODE_USED)
+	alpha = alpha_half;
+#endif
 #endif //!defined(MODE_RENDER_DEPTH) && !defined(MODE_UNSHADED)
 
 #ifdef USE_SHADOW_TO_OPACITY
@@ -3138,14 +3148,14 @@ void fragment_shader(in SceneData scene_data) {
 #else
 
 	// multiply by albedo
-	diffuse_light *= albedo; // ambient must be multiplied by albedo at the end
+	diffuse_light *= hvec3(albedo); // ambient must be multiplied by albedo at the end
 
 	// apply direct light AO
-	diffuse_light *= ao;
-	direct_specular_light *= ao;
+	diffuse_light *= half(ao);
+	direct_specular_light *= half(ao);
 
 	// apply metallic
-	diffuse_light *= 1.0 - metallic;
+	diffuse_light *= half(1.0 - metallic);
 	ambient_light *= 1.0 - metallic;
 
 #ifndef FOG_DISABLED
