@@ -309,6 +309,9 @@ float quick_hash(vec2 pos) {
 	return fract(magic.z * fract(dot(pos, magic.xy)));
 }
 
+// How far out the places lie, as a share of the softness. More than one and a half texels apart, steps would show between them.
+#define SHADOW_RIM 0.75
+
 half sample_directional_pcf_shadow(texture2D shadow, vec2 shadow_pixel_size, vec4 coord, float taa_frame_count) {
 	vec2 pos = coord.xy;
 	float depth = coord.z;
@@ -318,22 +321,23 @@ half sample_directional_pcf_shadow(texture2D shadow, vec2 shadow_pixel_size, vec
 		return half(textureProj(sampler2DShadow(shadow, shadow_sampler), vec4(pos, depth, 1.0)));
 	}
 
-	mat2 disk_rotation;
-	{
-		float r = quick_hash(gl_FragCoord.xy + vec2(taa_frame_count * 5.588238)) * 2.0 * M_PI;
-		float sr = sin(r);
-		float cr = cos(r);
-		disk_rotation = mat2(vec2(cr, -sr), vec2(sr, cr));
+	// Four places at the rim of the disk first, each of them already the mean of four texels. Where all of them agree there is no edge near,
+	// and that is nearly everywhere. The kernel does not turn from pixel to pixel: that takes a sine and a cosine and leaves grain behind.
+	vec2 rim = shadow_pixel_size * SHADOW_RIM;
+	float avg = textureProj(sampler2DShadow(shadow, shadow_sampler), vec4(pos + vec2(-rim.x, -rim.y), depth, 1.0));
+	avg += textureProj(sampler2DShadow(shadow, shadow_sampler), vec4(pos + vec2(rim.x, -rim.y), depth, 1.0));
+	avg += textureProj(sampler2DShadow(shadow, shadow_sampler), vec4(pos + vec2(-rim.x, rim.y), depth, 1.0));
+	avg += textureProj(sampler2DShadow(shadow, shadow_sampler), vec4(pos + vec2(rim.x, rim.y), depth, 1.0));
+	if (avg < 0.001 || avg > 3.999) {
+		return half(avg * 0.25);
 	}
-
-	float avg = 0.0;
-
-	SPEC_CONSTANT_LOOP_ANNOTATION
-	for (uint i = 0; i < sc_directional_soft_shadow_samples(); i++) {
-		avg += textureProj(sampler2DShadow(shadow, shadow_sampler), vec4(pos + shadow_pixel_size * (disk_rotation * scene_data_block.data.directional_soft_shadow_kernel[i].xy), depth, 1.0));
-	}
-
-	return half(avg * (1.0 / float(sc_directional_soft_shadow_samples())));
+	// At an edge five more in between: together a tent of three by three.
+	avg += 4.0 * textureProj(sampler2DShadow(shadow, shadow_sampler), vec4(pos, depth, 1.0));
+	avg += 2.0 * textureProj(sampler2DShadow(shadow, shadow_sampler), vec4(pos + vec2(rim.x, 0.0), depth, 1.0));
+	avg += 2.0 * textureProj(sampler2DShadow(shadow, shadow_sampler), vec4(pos - vec2(rim.x, 0.0), depth, 1.0));
+	avg += 2.0 * textureProj(sampler2DShadow(shadow, shadow_sampler), vec4(pos + vec2(0.0, rim.y), depth, 1.0));
+	avg += 2.0 * textureProj(sampler2DShadow(shadow, shadow_sampler), vec4(pos - vec2(0.0, rim.y), depth, 1.0));
+	return half(avg * (1.0 / 16.0));
 }
 
 half sample_pcf_shadow(texture2D shadow, vec2 shadow_pixel_size, vec3 coord, float taa_frame_count) {
