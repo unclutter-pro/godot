@@ -5,10 +5,9 @@
 #VERSION_DEFINES
 
 /* Include half precision types. */
-#ifdef EXPLICIT_FP16
 // Positions must match the depth passes to the last bit, so the vertex stage always stays at full precision.
 #undef EXPLICIT_FP16
-#endif
+#undef FP16_EVERYWHERE
 #include "../half_inc.glsl"
 #include "scene_forward_clustered_inc.glsl"
 
@@ -906,11 +905,11 @@ layout(early_fragment_tests) in;
 layout(location = 0) in vec3 vertex_interp;
 
 #ifdef NORMAL_USED
-layout(location = 1) in vec3 normal_interp;
+layout(location = 1) in relaxed_precision vec3 normal_interp;
 #endif
 
 #if defined(COLOR_USED)
-layout(location = 2) in vec4 color_interp;
+layout(location = 2) in relaxed_precision vec4 color_interp;
 #endif
 
 #ifdef UV_USED
@@ -928,8 +927,8 @@ layout(location = 4) in vec2 uv2_interp;
 #endif
 
 #ifdef TANGENT_USED
-layout(location = 5) in vec3 tangent_interp;
-layout(location = 6) in vec3 binormal_interp;
+layout(location = 5) in relaxed_precision vec3 tangent_interp;
+layout(location = 6) in relaxed_precision vec3 binormal_interp;
 #endif
 
 #ifdef MOTION_VECTORS

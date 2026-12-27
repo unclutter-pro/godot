@@ -13,6 +13,30 @@
 #include "../oct_inc.glsl"
 #include "../scene_data_inc.glsl"
 
+// What is about as large as one and needs no more than half precision, see spirv_half.h: relaxed_precision for declarations, relaxed_value() for
+// uniforms that were declared mediump, but come from a buffer that knows nothing about it.
+#ifdef FP16_EVERYWHERE
+#define relaxed_precision mediump
+mediump float relaxed_value(mediump float value) {
+	return value;
+}
+mediump vec2 relaxed_value(mediump vec2 value) {
+	return value;
+}
+mediump vec3 relaxed_value(mediump vec3 value) {
+	return value;
+}
+mediump vec4 relaxed_value(mediump vec4 value) {
+	return value;
+}
+mediump mat4 relaxed_value(mediump mat4 value) {
+	return value;
+}
+#else
+#define relaxed_precision
+#define relaxed_value(value) (value)
+#endif
+
 #if !defined(MODE_RENDER_DEPTH) || defined(MODE_RENDER_MATERIAL) || defined(MODE_RENDER_SDF) || defined(MODE_RENDER_NORMAL_ROUGHNESS) || defined(MODE_RENDER_VOXEL_GI) || defined(TANGENT_USED) || defined(NORMAL_MAP_USED) || defined(BENT_NORMAL_MAP_USED) || defined(LIGHT_ANISOTROPY_USED)
 #ifndef NORMAL_USED
 #define NORMAL_USED

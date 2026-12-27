@@ -382,6 +382,12 @@ void ShaderCompiler::_dump_function_deps(const SL::ShaderNode *p_node, const Str
 	}
 }
 
+// These uniforms are fetched from a buffer that knows nothing about the precision they were declared with.
+static String _relax(const String &p_code, const ShaderLanguage::ShaderNode::Uniform &p_uniform, const ShaderCompiler::DefaultIdentifierActions &p_actions) {
+	const bool relax = !p_actions.relaxed_function.is_empty() && p_uniform.precision == ShaderLanguage::PRECISION_MEDIUMP && ((p_uniform.type >= ShaderLanguage::TYPE_FLOAT && p_uniform.type <= ShaderLanguage::TYPE_VEC4) || p_uniform.type == ShaderLanguage::TYPE_MAT4);
+	return relax ? p_actions.relaxed_function + "(" + p_code + ")" : p_code;
+}
+
 static String _get_global_shader_uniform_from_type_and_index(const String &p_buffer, const String &p_index, ShaderLanguage::DataType p_type, bool p_function_access) {
 	const String open = p_function_access ? "(" : "[";
 	const String close = p_function_access ? ")" : "]";
@@ -991,10 +997,12 @@ String ShaderCompiler::_dump_node_code(const SL::Node *p_node, int p_level, Gene
 							code = actions.base_uniform_string + _mkid(vnode->name); //texture, use as is
 							//global variable, this means the code points to an index to the global table
 							code = _get_global_shader_uniform_from_type_and_index(p_default_actions.global_buffer_array_variable, code, u.type, p_default_actions.global_buffer_array_is_texture);
+							code = _relax(code, u, p_default_actions);
 						} else if (u.scope == ShaderLanguage::ShaderNode::Uniform::SCOPE_INSTANCE) {
 							//instance variable, index it as such
 							code = "(" + p_default_actions.instance_uniform_index_variable + "+" + itos(u.instance_index) + "u)";
 							code = _get_global_shader_uniform_from_type_and_index(p_default_actions.global_buffer_array_variable, code, u.type, p_default_actions.global_buffer_array_is_texture);
+							code = _relax(code, u, p_default_actions);
 						} else {
 							//regular uniform, index from UBO
 							code = actions.base_uniform_string + _mkid(vnode->name);
@@ -1100,10 +1108,12 @@ String ShaderCompiler::_dump_node_code(const SL::Node *p_node, int p_level, Gene
 							code = actions.base_uniform_string + _mkid(anode->name); //texture, use as is
 							//global variable, this means the code points to an index to the global table
 							code = _get_global_shader_uniform_from_type_and_index(p_default_actions.global_buffer_array_variable, code, u.type, p_default_actions.global_buffer_array_is_texture);
+							code = _relax(code, u, p_default_actions);
 						} else if (u.scope == ShaderLanguage::ShaderNode::Uniform::SCOPE_INSTANCE) {
 							//instance variable, index it as such
 							code = "(" + p_default_actions.instance_uniform_index_variable + "+" + itos(u.instance_index) + "u)";
 							code = _get_global_shader_uniform_from_type_and_index(p_default_actions.global_buffer_array_variable, code, u.type, p_default_actions.global_buffer_array_is_texture);
+							code = _relax(code, u, p_default_actions);
 						} else {
 							//regular uniform, index from UBO
 							code = actions.base_uniform_string + _mkid(anode->name);

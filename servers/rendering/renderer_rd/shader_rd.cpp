@@ -30,6 +30,8 @@
 
 #include "shader_rd.h"
 
+#include "spirv_half.h"
+
 #include "core/config/engine.h"
 #include "core/io/compression.h"
 #include "core/io/dir_access.h"
@@ -1181,6 +1183,12 @@ Vector<RD::ShaderStageSPIRVData> ShaderRD::compile_stages(const Vector<String> &
 		}
 
 		stage.spirv = RD::get_singleton()->shader_compile_spirv_from_source(RD::ShaderStage(i), p_stage_sources[i], RD::SHADER_LANGUAGE_GLSL, &error);
+		if (i == RD::SHADER_STAGE_FRAGMENT && !stage.spirv.is_empty() && p_stage_sources[i].contains("\n#define FP16_EVERYWHERE ")) {
+			const Vector<uint8_t> relaxed = spirv_relax_to_half(stage.spirv);
+			if (!relaxed.is_empty()) {
+				stage.spirv = relaxed;
+			}
+		}
 		stage.dynamic_buffers = p_dynamic_buffers;
 		stage.shader_stage = RD::ShaderStage(i);
 		if (!stage.spirv.is_empty()) {

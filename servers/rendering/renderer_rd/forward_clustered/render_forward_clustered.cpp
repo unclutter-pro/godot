@@ -1794,7 +1794,7 @@ void RenderForwardClustered::_process_sss(Ref<RenderSceneBuffersRD> p_render_buf
 
 void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Color &p_default_bg_color) {
 	scene_state.used_uniform_buffer_count = 0;
-	scene_shader.set_use_fp16(GLOBAL_GET_CACHED(bool, "rendering/shading/half_precision"));
+	scene_shader.set_half_precision(GLOBAL_GET_CACHED(int, "rendering/shading/half_precision"));
 
 	RendererRD::LightStorage *light_storage = RendererRD::LightStorage::get_singleton();
 

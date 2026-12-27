@@ -106,6 +106,7 @@ public:
 		String global_buffer_array_variable;
 		bool global_buffer_array_is_texture = false;
 		String instance_uniform_index_variable;
+		String relaxed_function; // Marks the value of a global or instance uniform that was declared mediump.
 		uint32_t base_varying_index = 0;
 		bool apply_luminance_multiplier = false;
 		bool check_multiview_samplers = false;
