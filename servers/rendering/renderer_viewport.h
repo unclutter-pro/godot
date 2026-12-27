@@ -31,6 +31,7 @@
 #pragma once
 
 #include "core/templates/rid_owner.h"
+#include "core/templates/safe_refcount.h"
 #include "servers/display/display_server_enums.h"
 #include "servers/rendering/renderer_scene_render.h"
 #include "servers/rendering/rendering_server_enums.h"
@@ -73,6 +74,12 @@ public:
 		bool use_taa = false;
 		bool use_debanding = false;
 		bool force_motion_vectors = false;
+
+		bool use_frame_interpolation = false;
+		bool frame_interpolation_reset_requested = false;
+		// Frames that made it into the viewport. Read from other threads.
+		SafeNumeric<uint32_t> frame_interpolation_real_count;
+		SafeNumeric<uint32_t> frame_interpolation_interpolated_count;
 
 		RendererSceneRender::CameraData prev_camera_data;
 		uint64_t prev_camera_data_frame = 0;
@@ -202,6 +209,8 @@ public:
 
 	int num_viewports_with_motion_vectors = 0;
 
+	SafeNumeric<uint32_t> num_viewports_with_frame_interpolation;
+
 private:
 	Vector<Viewport *> _sort_active_viewports();
 	void _viewport_set_size(Viewport *p_viewport, int p_width, int p_height, uint32_t p_view_count);
@@ -209,7 +218,9 @@ private:
 	void _viewport_set_force_motion_vectors(Viewport *p_viewport, bool p_force_motion_vectors);
 	void _configure_3d_render_buffers(Viewport *p_viewport);
 	void _draw_3d(Viewport *p_viewport);
-	void _draw_viewport(Viewport *p_viewport);
+	void _draw_viewport(Viewport *p_viewport, bool p_held_frame = false);
+	bool _viewport_can_interpolate_frames(Viewport *p_viewport) const;
+	void _viewport_reset_frame_interpolation(Viewport *p_viewport);
 	DisplayServerEnums::WindowID _get_containing_window(Viewport *p_viewport);
 
 	int occlusion_rays_per_thread = 512;
@@ -309,7 +320,16 @@ public:
 
 	void handle_timestamp(String p_timestamp, uint64_t p_cpu_time, uint64_t p_gpu_time);
 
-	void draw_viewports(bool p_swap_buffers);
+	// Interpolated frames are shown in pairs: draw_viewports() renders the scene, but leaves the frame halfway to it in the viewport.
+	// With p_held_frame, the scene is not rendered again. The viewport gets the frame that has been held back, and all 2D content is drawn anew.
+	void draw_viewports(bool p_swap_buffers, bool p_held_frame = false);
+
+	static bool is_frame_interpolation_supported();
+	bool is_frame_interpolation_used() const { return num_viewports_with_frame_interpolation.get() > 0; }
+	bool has_held_frame() const;
+	void viewport_set_frame_interpolation(RID p_viewport, bool p_enable);
+	void viewport_reset_frame_interpolation(RID p_viewport);
+	Vector2i viewport_get_frame_interpolation_counts(RID p_viewport) const;
 
 	bool free(RID p_rid);
 

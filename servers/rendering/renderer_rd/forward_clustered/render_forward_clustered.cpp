@@ -225,6 +225,33 @@ RID RenderForwardClustered::RenderBufferDataForwardClustered::get_color_resolve_
 	return FramebufferCacheRD::get_singleton()->get_cache_multipass({ render_buffers->get_color_msaa(), render_buffers->get_depth_msaa(), p_resolve_texture }, { pass });
 }
 
+// Same as get_color_pass_fb() with motion vectors, but the finished picture is not a part of it.
+RID RenderForwardClustered::RenderBufferDataForwardClustered::get_late_motion_fb() {
+	ERR_FAIL_NULL_V(render_buffers, RID());
+
+	if (render_buffers->get_msaa_3d() != RSE::VIEWPORT_MSAA_DISABLED) {
+		// The multisampled color has been resolved and isn't needed anymore.
+		return get_color_pass_fb(COLOR_PASS_FLAG_MOTION_VECTORS);
+	}
+
+	const StringName scratch_name = SNAME("motion_color");
+	if (!render_buffers->has_texture(RB_SCOPE_FRAME_INTERPOLATION, scratch_name)) {
+		RD::TextureFormat format = render_buffers->get_texture_format(RB_SCOPE_BUFFERS, RB_TEX_COLOR);
+		format.is_discardable = true;
+		render_buffers->create_texture_from_format(RB_SCOPE_FRAME_INTERPOLATION, scratch_name, format);
+	}
+	RID scratch = render_buffers->get_texture(RB_SCOPE_FRAME_INTERPOLATION, scratch_name);
+
+	render_buffers->ensure_velocity();
+	RID velocity = render_buffers->get_velocity_buffer(false);
+	RID depth = render_buffers->get_depth_texture();
+
+	if (render_buffers->has_texture(RB_SCOPE_VRS, RB_TEXTURE)) {
+		return FramebufferCacheRD::get_singleton()->get_cache(scratch, RID(), velocity, depth, render_buffers->get_texture(RB_SCOPE_VRS, RB_TEXTURE));
+	}
+	return FramebufferCacheRD::get_singleton()->get_cache(scratch, RID(), velocity, depth);
+}
+
 RID RenderForwardClustered::RenderBufferDataForwardClustered::get_depth_fb(DepthFrameBufferType p_type) {
 	ERR_FAIL_NULL_V(render_buffers, RID());
 	bool use_msaa = render_buffers->get_msaa_3d() != RSE::VIEWPORT_MSAA_DISABLED;
@@ -951,7 +978,7 @@ _FORCE_INLINE_ static uint32_t _indices_to_primitives(RSE::PrimitiveType p_primi
 	static const uint32_t subtractor[RSE::PRIMITIVE_MAX] = { 0, 0, 1, 0, 2 };
 	return (p_indices - subtractor[p_primitive]) / divisor[p_primitive];
 }
-void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, const RenderDataRD *p_render_data, PassMode p_pass_mode, bool p_using_sdfgi, bool p_using_opaque_gi, bool p_using_motion_pass, bool p_append) {
+void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, const RenderDataRD *p_render_data, PassMode p_pass_mode, bool p_using_sdfgi, bool p_using_opaque_gi, bool p_using_motion_pass, bool p_append, bool p_using_late_motion_pass) {
 	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
 	uint64_t frame = RSG::rasterizer->get_frame_number();
 
@@ -1108,6 +1135,7 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 					uses_motion = is_dynamic;
 				} else if (is_dynamic) {
 					flags |= INSTANCE_DATA_FLAGS_DYNAMIC;
+					uses_motion = p_using_late_motion_pass;
 				}
 			}
 		}
@@ -1192,6 +1220,11 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 					render_list[RENDER_LIST_MOTION].add_element(surf);
 				} else {
 					surf->color_pass_inclusion_mask = 0;
+					if (uses_motion) {
+						// Drawn as usual, and once more for the motion vectors. Materials that only sway with TIME count as still:
+						// they hardly move between two frames, and drawing half the scene again costs more than that is worth.
+						render_list[RENDER_LIST_MOTION].add_element(surf);
+					}
 				}
 
 				if (uses_lightmap) {
@@ -1910,8 +1943,13 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 		motion_vectors_required = false;
 	}
 
+	// Interpolating between two frames takes motion vectors too. If nothing else asks for them, the passes that draw the picture
+	// stay as they are and everything that moves is drawn again at the very end.
+	const bool using_frame_interpolation = rb_data.is_valid() && !is_reflection_probe && _prepare_frame_interpolation(p_render_data);
+	const bool using_late_motion_pass = using_frame_interpolation && !motion_vectors_required;
+
 	//p_render_data->scene_data->subsurface_scatter_width = subsurface_scatter_size;
-	p_render_data->scene_data->calculate_motion_vectors = motion_vectors_required;
+	p_render_data->scene_data->calculate_motion_vectors = motion_vectors_required || using_late_motion_pass;
 	p_render_data->scene_data->directional_light_count = 0;
 	p_render_data->scene_data->opaque_prepass_threshold = 0.99f;
 
@@ -1955,8 +1993,11 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 	} else {
 		screen_size = rb->get_internal_size();
 
-		if (p_render_data->scene_data->calculate_motion_vectors) {
+		if (motion_vectors_required) {
 			color_pass_flags |= COLOR_PASS_FLAG_MOTION_VECTORS;
+		}
+
+		if (p_render_data->scene_data->calculate_motion_vectors) {
 			scene_shader.enable_advanced_shader_group();
 
 			// Indicate pipelines for motion vectors are required.
@@ -2009,14 +2050,14 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 	// May have changed due to the above (light buffer enlarged, as an example).
 	_update_render_base_uniform_set();
 
-	_fill_render_list(RENDER_LIST_OPAQUE, p_render_data, PASS_MODE_COLOR, using_sdfgi, using_sdfgi || using_voxelgi, using_motion_pass);
+	_fill_render_list(RENDER_LIST_OPAQUE, p_render_data, PASS_MODE_COLOR, using_sdfgi, using_sdfgi || using_voxelgi, using_motion_pass, false, using_late_motion_pass);
 	render_list[RENDER_LIST_OPAQUE].sort_by_key();
 	render_list[RENDER_LIST_MOTION].sort_by_key();
 	render_list[RENDER_LIST_ALPHA].sort_by_reverse_depth_and_priority();
 
 	int *render_info = p_render_data->render_info ? p_render_data->render_info->info[RSE::VIEWPORT_RENDER_INFO_TYPE_VISIBLE] : (int *)nullptr;
 	_fill_instance_data(RENDER_LIST_OPAQUE, render_info);
-	_fill_instance_data(RENDER_LIST_MOTION, render_info);
+	_fill_instance_data(RENDER_LIST_MOTION, using_late_motion_pass ? nullptr : render_info);
 	_fill_instance_data(RENDER_LIST_ALPHA, render_info);
 
 	RD::get_singleton()->draw_command_end_label();
@@ -2331,7 +2372,7 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 	};
 
 	{
-		bool render_motion_pass = !render_list[RENDER_LIST_MOTION].elements.is_empty();
+		bool render_motion_pass = !using_late_motion_pass && !render_list[RENDER_LIST_MOTION].elements.is_empty();
 
 		{
 			Vector<Color> c;
@@ -2616,6 +2657,33 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 		_process_compositor_effects(RSE::COMPOSITOR_EFFECT_CALLBACK_TYPE_POST_TRANSPARENT, p_render_data);
 	}
 
+	if (using_late_motion_pass) {
+		RENDER_TIMESTAMP("Render Late Motion Pass");
+		RD::get_singleton()->draw_command_begin_label("Render Late Motion Pass");
+
+		RID late_motion_framebuffer = rb_data->get_late_motion_fb();
+
+		// Pixels keeping this value only move with the camera. Cleared on its own: a framebuffer with an unused attachment, as the one
+		// above without separate specular, hands its clear values to the wrong attachments.
+		Vector<Color> late_clear_colors;
+		late_clear_colors.push_back(Color(-1000, -1000, 0, 0));
+		RD::get_singleton()->draw_list_begin(rb_data->get_velocity_only_fb(), RD::DRAW_CLEAR_ALL, late_clear_colors);
+		RD::get_singleton()->draw_list_end();
+
+		if (!render_list[RENDER_LIST_MOTION].elements.is_empty()) {
+			p_render_data->scene_data->motion_vectors_only = true;
+			uint32_t late_pass_uniform_buffer_index = _setup_environment(p_render_data, is_reflection_probe, screen_size, screen_size, p_default_bg_color, true);
+			p_render_data->scene_data->motion_vectors_only = false;
+			RID late_uniform_set = _setup_render_pass_uniform_set(RENDER_LIST_MOTION, p_render_data, is_multiview, radiance_texture, samplers, late_pass_uniform_buffer_index, true);
+
+			// The color of this pass is never looked at.
+			RenderListParameters render_list_params(render_list[RENDER_LIST_MOTION].elements.ptr(), render_list[RENDER_LIST_MOTION].element_info.ptr(), render_list[RENDER_LIST_MOTION].elements.size(), reverse_cull, PASS_MODE_COLOR, COLOR_PASS_FLAG_MOTION_VECTORS, rb_data.is_null(), p_render_data->directional_light_soft_shadows, late_uniform_set, false, Vector2(), p_render_data->scene_data->lod_distance_multiplier, p_render_data->scene_data->screen_mesh_lod_threshold, p_render_data->scene_data->view_count, 0, base_specialization, !is_reflection_probe);
+			_render_list_with_draw_list(&render_list_params, late_motion_framebuffer, RD::DRAW_IGNORE_COLOR_0);
+		}
+
+		RD::get_singleton()->draw_command_end_label();
+	}
+
 	if (rb_data.is_valid() && (using_upscaling || using_taa)) {
 		if (scale_type == SCALE_FSR2) {
 			rb_data->ensure_fsr2(fsr2_effect);
@@ -2723,6 +2791,58 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 			sdfgi->debug_draw(p_render_data->scene_data->view_count, p_render_data->scene_data->view_projection, p_render_data->scene_data->cam_transform, size.x, size.y, rb->get_render_target(), source_texture, view_rids);
 		}
 	}
+
+	if (using_frame_interpolation) {
+		// Temporal upscaling with MetalFX completes the motion vectors only after resolving them.
+		const bool multisampled = use_msaa && scale_type != SCALE_MFX;
+
+		RendererRD::FrameInterpolation::CameraParameters camera;
+		camera.projection = p_render_data->scene_data->cam_projection;
+		camera.transform = p_render_data->scene_data->cam_transform;
+		camera.prev_projection = p_render_data->scene_data->prev_cam_projection;
+		camera.prev_transform = p_render_data->scene_data->prev_cam_transform;
+		camera.z_near = p_render_data->scene_data->z_near;
+		camera.z_far = p_render_data->scene_data->z_far;
+		camera.jitter = p_render_data->scene_data->taa_jitter;
+		camera.delta_time = time_step;
+
+		frame_interpolation->process(rb, rb->get_velocity_buffer(multisampled), multisampled ? rb->get_depth_msaa() : rb->get_depth_texture(), multisampled ? texture_multisamples[msaa] : 1, camera);
+	}
+}
+
+bool RenderForwardClustered::_prepare_frame_interpolation(const RenderDataRD *p_render_data) {
+	Ref<RenderSceneBuffersRD> rb = p_render_data->render_buffers;
+	if (!rb->has_custom_data(RB_SCOPE_FRAME_INTERPOLATION) || RendererRD::FrameInterpolation::get_method() == RendererRD::FrameInterpolation::METHOD_NONE) {
+		return false;
+	}
+
+	Ref<RendererRD::RenderBufferFrameInterpolation> data = rb->get_custom_data(RB_SCOPE_FRAME_INTERPOLATION);
+	if (data->failed) {
+		return false;
+	}
+
+	const RenderSceneDataRD *scene_data = p_render_data->scene_data;
+
+	// Not supported. Transparent backgrounds would show the previous 2D content, the others were never tried.
+	if (rb->get_view_count() != 1 || p_render_data->transparent_bg || scene_data->cam_orthogonal || p_render_data->render_region != Rect2i()) {
+		rb->reset_frame_interpolation();
+		return false;
+	}
+
+	// A camera that turns this far within a frame, or zooms this much, was put somewhere else.
+	constexpr real_t MIN_COS_ANGLE = 0.94; // About 20 degrees.
+	constexpr real_t MAX_ZOOM = 1.15;
+	const real_t cos_angle = scene_data->cam_transform.basis.get_column(Vector3::AXIS_Z).normalized().dot(scene_data->prev_cam_transform.basis.get_column(Vector3::AXIS_Z).normalized());
+	const real_t zoom = scene_data->cam_projection.columns[1][1] / scene_data->prev_cam_projection.columns[1][1];
+	if (cos_angle < MIN_COS_ANGLE || !(zoom < MAX_ZOOM && zoom > 1.0 / MAX_ZOOM)) {
+		rb->reset_frame_interpolation();
+	}
+
+	if (frame_interpolation == nullptr) {
+		frame_interpolation = memnew(RendererRD::FrameInterpolation);
+	}
+
+	return true;
 }
 
 void RenderForwardClustered::_render_buffers_debug_draw(const RenderDataRD *p_render_data) {
@@ -5463,6 +5583,11 @@ RenderForwardClustered::~RenderForwardClustered() {
 	if (fsr2_effect) {
 		memdelete(fsr2_effect);
 		fsr2_effect = nullptr;
+	}
+
+	if (frame_interpolation) {
+		memdelete(frame_interpolation);
+		frame_interpolation = nullptr;
 	}
 
 #ifdef METAL_MFXTEMPORAL_ENABLED

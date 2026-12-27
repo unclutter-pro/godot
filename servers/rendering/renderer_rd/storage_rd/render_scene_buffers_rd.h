@@ -208,6 +208,11 @@ public:
 	virtual void set_anisotropic_filtering_level(RSE::ViewportAnisotropicFiltering p_anisotropic_filtering_level) override;
 	virtual void set_use_debanding(bool p_use_debanding) override;
 
+	virtual void set_use_frame_interpolation(bool p_enable) override;
+	virtual void reset_frame_interpolation() override;
+	virtual bool has_held_frame() const override;
+	virtual void show_held_frame() override;
+
 #ifdef METAL_ENABLED
 	void ensure_mfx(RendererRD::MFXSpatialEffect *p_effect);
 	_FORCE_INLINE_ RendererRD::MFXSpatialContext *get_mfx_spatial_context() const { return mfx_spatial_context; }

@@ -32,6 +32,7 @@
 
 #if defined(METAL_ENABLED) && !defined(VISIONOS_ENABLED)
 #define METAL_MFXTEMPORAL_ENABLED
+#define METAL_MFXFRAMEINTERPOLATION_ENABLED
 #endif
 
 #ifdef METAL_ENABLED
@@ -44,6 +45,7 @@
 namespace MTLFX {
 class SpatialScalerBase;
 class TemporalScalerBase;
+class FrameInterpolator;
 } //namespace MTLFX
 
 namespace RendererRD {
@@ -171,6 +173,71 @@ public:
 	};
 
 	void process(MFXTemporalContext *p_ctx, Params p_params);
+};
+
+#endif
+
+#ifdef METAL_MFXFRAMEINTERPOLATION_ENABLED
+
+struct MFXFrameInterpolationContext {
+	MTLFX::FrameInterpolator *interpolator = nullptr;
+	MFXFrameInterpolationContext() = default;
+	~MFXFrameInterpolationContext();
+};
+
+class MFXFrameInterpolationEffect {
+public:
+	struct CreateParams {
+		Vector2i input_size; // Depth and motion vectors.
+		Vector2i output_size; // Color, previous color and output.
+		RDD::DataFormat color_format;
+		RDD::DataFormat depth_format;
+		RDD::DataFormat motion_format;
+		RDD::DataFormat output_format;
+	};
+
+	struct Params {
+		RID color;
+		RID prev_color;
+		RID depth;
+		RID motion;
+		RID dst;
+		Vector2 motion_vector_scale;
+		Vector2 jitter_offset;
+		float delta_time = 0.0f; // In seconds.
+		float z_near = 0.0f;
+		float z_far = 0.0f;
+		float fovy = 0.0f; // In degrees.
+		float aspect = 1.0f;
+		bool reset = false;
+	};
+
+private:
+	struct CallbackArgs {
+		MFXFrameInterpolationEffect *owner = nullptr;
+		MTLFX::FrameInterpolator *interpolator = nullptr;
+		RDD::TextureID color;
+		RDD::TextureID prev_color;
+		RDD::TextureID depth;
+		RDD::TextureID motion;
+		RDD::TextureID dst;
+		Params params;
+
+		static void free(CallbackArgs **p_args) {
+			(*p_args)->owner->args_allocator.free(*p_args);
+			*p_args = nullptr;
+		}
+	};
+
+	PagedAllocator<CallbackArgs, true, 16> args_allocator;
+
+	static void callback(RDD *p_driver, RDD::CommandBufferID p_command_buffer, CallbackArgs *p_userdata);
+
+public:
+	// Returns null if the device refuses to create an interpolator with these parameters.
+	MFXFrameInterpolationContext *create_context(const CreateParams &p_params) const;
+
+	void process(MFXFrameInterpolationContext *p_ctx, const Params &p_params);
 };
 
 #endif

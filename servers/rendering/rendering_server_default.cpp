@@ -133,8 +133,15 @@ void RenderingServerDefault::_draw(bool p_swap_buffers, double frame_step) {
 		_run_post_draw_steps();
 	}
 
+	GodotProfileZoneGrouped(_profile_zone, "frame_profile");
+	_update_frame_profile();
+
+	GodotProfileZoneGrouped(_profile_zone, "memory_info");
+	RSG::utilities->update_memory_info();
+}
+
+void RenderingServerDefault::_update_frame_profile() {
 	if (RSG::utilities->get_captured_timestamps_count()) {
-		GodotProfileZoneGrouped(_profile_zone, "frame_profile");
 		Vector<RenderingServerTypes::FrameProfileArea> new_profile;
 		if (RSG::utilities->capturing_timestamps) {
 			new_profile.resize(RSG::utilities->get_captured_timestamps_count());
@@ -165,7 +172,7 @@ void RenderingServerDefault::_draw(bool p_swap_buffers, double frame_step) {
 	frame_profile_frame = RSG::utilities->get_captured_timestamps_frame();
 
 	if (print_gpu_profile) {
-		GodotProfileZoneGrouped(_profile_zone, "gpu_profile");
+		GodotProfileZone("gpu_profile");
 		if (print_frame_profile_ticks_from == 0) {
 			print_frame_profile_ticks_from = OS::get_singleton()->get_ticks_usec();
 		}
@@ -207,9 +214,21 @@ void RenderingServerDefault::_draw(bool p_swap_buffers, double frame_step) {
 			print_frame_profile_frame_count = 0;
 		}
 	}
+}
 
-	GodotProfileZoneGrouped(_profile_zone, "memory_info");
-	RSG::utilities->update_memory_info();
+void RenderingServerDefault::_draw_held_frame() {
+	// Time stands still: no new frame number, so everything that remembers its previous state keeps it for the next rendered frame.
+	TIMESTAMP_BEGIN()
+	RENDER_TIMESTAMP("Prepare Held Frame");
+
+	RSG::canvas->update_held_frame();
+	RSG::viewport->draw_viewports(true, true);
+	RSG::canvas_render->update();
+	RSG::rasterizer->end_frame(true);
+	RSG::canvas->update_visibility_notifiers();
+
+	// The times arrive a few frames late. With two frames in flight those of the rendered ones only ever turn up here.
+	_update_frame_profile();
 }
 
 void RenderingServerDefault::_run_post_draw_steps() {
@@ -452,6 +471,25 @@ void RenderingServerDefault::draw(bool p_present, double frame_step) {
 	} else {
 		_draw(p_present, frame_step);
 	}
+}
+
+bool RenderingServerDefault::draw_held_frame() {
+	ERR_FAIL_COND_V(!Thread::is_main_thread(), false);
+	if (!RSG::viewport->is_frame_interpolation_used()) {
+		return false;
+	}
+
+	sync(); // The render thread has nothing left to do after this, its state can be read.
+	if (!RSG::viewport->has_held_frame()) {
+		return false;
+	}
+
+	if (create_thread) {
+		command_queue.push(this, &RenderingServerDefault::_draw_held_frame);
+	} else {
+		_draw_held_frame();
+	}
+	return true;
 }
 
 void RenderingServerDefault::tick() {

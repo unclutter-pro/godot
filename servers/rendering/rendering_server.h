@@ -611,6 +611,11 @@ public:
 
 	virtual void viewport_set_force_motion_vectors(RID p_viewport, bool p_force_motion_vectors) = 0;
 
+	virtual bool is_frame_interpolation_supported() const = 0;
+	virtual void viewport_set_frame_interpolation(RID p_viewport, bool p_enable) = 0;
+	virtual void viewport_reset_frame_interpolation(RID p_viewport) = 0;
+	virtual Vector2i viewport_get_frame_interpolation_counts(RID p_viewport) const = 0;
+
 	virtual void viewport_set_mesh_lod_threshold(RID p_viewport, float p_pixels) = 0;
 
 	virtual void viewport_set_use_occlusion_culling(RID p_viewport, bool p_use_occlusion_culling) = 0;
@@ -977,6 +982,10 @@ public:
 	virtual void request_frame_drawn_callback(const Callable &p_callable) = 0;
 
 	virtual void draw(bool p_swap_buffers = true, double frame_step = 0.0) = 0;
+	// Frame interpolation. Instead of simulating and drawing the next frame, draw_held_frame() shows the one that was held back by draw().
+	// Returns false without drawing anything if there is none.
+	virtual bool is_frame_interpolation_used() const = 0;
+	virtual bool draw_held_frame() = 0;
 	virtual void sync() = 0;
 	virtual bool has_changed() const = 0;
 	virtual void init();

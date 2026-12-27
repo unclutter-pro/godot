@@ -45,6 +45,10 @@
 #include "servers/rendering/rendering_server_globals.h"
 #include "servers/rendering/storage/texture_storage.h"
 
+#ifdef RD_ENABLED
+#include "servers/rendering/renderer_rd/effects/frame_interpolation.h"
+#endif
+
 #ifndef XR_DISABLED
 #include "servers/xr/xr_interface.h"
 #include "servers/xr/xr_server.h"
@@ -338,8 +342,13 @@ void RendererViewport::_draw_3d(Viewport *p_viewport) {
 #endif // _3D_DISABLED
 }
 
-void RendererViewport::_draw_viewport(Viewport *p_viewport) {
-	if (p_viewport->measure_render_time) {
+bool RendererViewport::_viewport_can_interpolate_frames(Viewport *p_viewport) const {
+	return p_viewport->use_frame_interpolation && p_viewport->view_count == 1 && !p_viewport->use_xr && !p_viewport->transparent_bg && p_viewport->msaa_2d == RSE::VIEWPORT_MSAA_DISABLED;
+}
+
+void RendererViewport::_draw_viewport(Viewport *p_viewport, bool p_held_frame) {
+	const bool measure_render_time = p_viewport->measure_render_time && !p_held_frame;
+	if (measure_render_time) {
 		String rt_id = "vp_begin_" + itos(p_viewport->self.get_id());
 		RSG::utilities->capture_timestamp(rt_id);
 		timestamp_vp_map[rt_id] = p_viewport->self;
@@ -358,6 +367,9 @@ void RendererViewport::_draw_viewport(Viewport *p_viewport) {
 	bool force_clear_render_target = false;
 
 	for (int i = 0; i < RSE::VIEWPORT_RENDER_INFO_TYPE_MAX; i++) {
+		if (p_held_frame && i != RSE::VIEWPORT_RENDER_INFO_TYPE_CANVAS) {
+			continue; // Still describes what is seen.
+		}
 		for (int j = 0; j < RSE::VIEWPORT_RENDER_INFO_MAX; j++) {
 			p_viewport->render_info.info[i][j] = 0;
 		}
@@ -389,6 +401,12 @@ void RendererViewport::_draw_viewport(Viewport *p_viewport) {
 
 	bool can_draw_3d = RSG::scene->is_camera(p_viewport->camera) && !p_viewport->disable_3d;
 
+	if (p_held_frame) {
+		// The 3D scene is already there.
+		scenario_draw_canvas_bg = false;
+		can_draw_3d = false;
+	}
+
 #ifndef XR_DISABLED
 #if DEBUG_ENABLED
 	if (p_viewport->use_xr && !RSG::scene->is_xr_camera(p_viewport->camera)) {
@@ -406,10 +424,22 @@ void RendererViewport::_draw_viewport(Viewport *p_viewport) {
 
 	Color bgcolor = p_viewport->transparent_bg ? Color(0, 0, 0, 0) : RSG::texture_storage->get_default_clear_color();
 
-	if (p_viewport->clear_mode != RSE::VIEWPORT_CLEAR_NEVER) {
+	if (p_viewport->clear_mode != RSE::VIEWPORT_CLEAR_NEVER && !p_held_frame) {
 		RSG::texture_storage->render_target_request_clear(p_viewport->render_target, bgcolor);
 		if (p_viewport->clear_mode == RSE::VIEWPORT_CLEAR_ONLY_NEXT_FRAME) {
 			p_viewport->clear_mode = RSE::VIEWPORT_CLEAR_NEVER;
+		}
+	}
+
+	if (p_held_frame) {
+		p_viewport->render_buffers->show_held_frame();
+		p_viewport->frame_interpolation_real_count.increment();
+	} else if (p_viewport->use_frame_interpolation && p_viewport->render_buffers.is_valid()) {
+		p_viewport->render_buffers->set_use_frame_interpolation(can_draw_3d && !scenario_draw_canvas_bg && _viewport_can_interpolate_frames(p_viewport));
+		if (p_viewport->frame_interpolation_reset_requested || p_viewport->prev_camera_data_frame + 1 != RSG::rasterizer->get_frame_number()) {
+			// The previous frame of this viewport has nothing to do with the next one, or was too long ago.
+			p_viewport->render_buffers->reset_frame_interpolation();
+			p_viewport->frame_interpolation_reset_requested = false;
 		}
 	}
 
@@ -418,6 +448,14 @@ void RendererViewport::_draw_viewport(Viewport *p_viewport) {
 			RSG::texture_storage->render_target_do_clear_request(p_viewport->render_target);
 		}
 		_draw_3d(p_viewport);
+
+		if (p_viewport->use_frame_interpolation) {
+			if (p_viewport->render_buffers->has_held_frame()) {
+				p_viewport->frame_interpolation_interpolated_count.increment();
+			} else {
+				p_viewport->frame_interpolation_real_count.increment();
+			}
+		}
 	}
 
 	if (can_draw_2d) {
@@ -770,7 +808,7 @@ void RendererViewport::_draw_viewport(Viewport *p_viewport) {
 		RSG::texture_storage->render_target_do_msaa_resolve(p_viewport->render_target);
 	}
 
-	if (p_viewport->measure_render_time) {
+	if (measure_render_time) {
 		String rt_id = "vp_end_" + itos(p_viewport->self.get_id());
 		RSG::utilities->capture_timestamp(rt_id);
 		timestamp_vp_map[rt_id] = p_viewport->self;
@@ -792,7 +830,7 @@ DisplayServerEnums::WindowID RendererViewport::_get_containing_window(Viewport *
 	return DisplayServerEnums::INVALID_WINDOW_ID;
 }
 
-void RendererViewport::draw_viewports(bool p_swap_buffers) {
+void RendererViewport::draw_viewports(bool p_swap_buffers, bool p_held_frame) {
 	GodotProfileZoneGroupedFirst(_profile_zone, "prepare viewports");
 	timestamp_vp_map.clear();
 
@@ -882,9 +920,22 @@ void RendererViewport::draw_viewports(bool p_swap_buffers) {
 			continue; //should not draw
 		}
 
+		bool viewport_has_held_frame = false;
+		bool keep_viewport = false;
+		if (p_held_frame) {
+			viewport_has_held_frame = vp->render_buffers.is_valid() && vp->render_buffers->has_held_frame();
+			// Everything else that shows a 3D scene is only rendered along with the next one.
+			keep_viewport = !viewport_has_held_frame && (vp->use_xr || vp->render_buffers.is_valid() || (RSG::scene->is_camera(vp->camera) && !vp->disable_3d));
+			if (keep_viewport && vp->use_xr) {
+				continue;
+			}
+		}
+
 		RENDER_TIMESTAMP("> Render Viewport " + itos(i));
 
-		RSG::texture_storage->render_target_set_as_unused(vp->render_target);
+		if (!keep_viewport) {
+			RSG::texture_storage->render_target_set_as_unused(vp->render_target);
+		}
 #ifndef XR_DISABLED
 		if (vp->use_xr && xr_interface.is_valid()) {
 			// Inform XR interface we're about to render its viewport,
@@ -953,7 +1004,9 @@ void RendererViewport::draw_viewports(bool p_swap_buffers) {
 			RSG::scene->set_debug_draw_mode(vp->debug_draw);
 
 			// render standard mono camera
-			_draw_viewport(vp);
+			if (!keep_viewport) {
+				_draw_viewport(vp, viewport_has_held_frame);
+			}
 
 			if (vp->viewport_to_screen != DisplayServerEnums::INVALID_WINDOW_ID && (!vp->viewport_render_direct_to_screen || !RSG::rasterizer->is_low_end())) {
 				//copy to screen if set as such
@@ -979,7 +1032,7 @@ void RendererViewport::draw_viewports(bool p_swap_buffers) {
 			}
 		}
 
-		if (vp->update_mode == RSE::VIEWPORT_UPDATE_ONCE) {
+		if (vp->update_mode == RSE::VIEWPORT_UPDATE_ONCE && !keep_viewport) {
 			vp->update_mode = RSE::VIEWPORT_UPDATE_DISABLED;
 		}
 
@@ -997,9 +1050,18 @@ void RendererViewport::draw_viewports(bool p_swap_buffers) {
 
 	RSG::scene->set_debug_draw_mode(RSE::VIEWPORT_DEBUG_DRAW_DISABLED);
 
-	total_objects_drawn = objects_drawn;
-	total_vertices_drawn = vertices_drawn;
-	total_draw_calls_used = draw_calls_used;
+	if (p_held_frame) {
+		// Frames of viewports that are no longer visible won't be shown anymore. Don't wait for them.
+		for (Viewport *vp : active_viewports) {
+			if (vp->render_buffers.is_valid() && vp->render_buffers->has_held_frame()) {
+				vp->render_buffers->reset_frame_interpolation();
+			}
+		}
+	} else {
+		total_objects_drawn = objects_drawn;
+		total_vertices_drawn = vertices_drawn;
+		total_draw_calls_used = draw_calls_used;
+	}
 
 	RENDER_TIMESTAMP("< Render Viewports");
 
@@ -1149,7 +1211,8 @@ void RendererViewport::_viewport_set_size(Viewport *p_viewport, int p_width, int
 bool RendererViewport::_viewport_requires_motion_vectors(Viewport *p_viewport) {
 	return p_viewport->use_taa ||
 			RSE::scaling_3d_mode_type(p_viewport->scaling_3d_mode) == RSE::VIEWPORT_SCALING_3D_TYPE_TEMPORAL ||
-			p_viewport->debug_draw == RSE::VIEWPORT_DEBUG_DRAW_MOTION_VECTORS || p_viewport->force_motion_vectors;
+			p_viewport->debug_draw == RSE::VIEWPORT_DEBUG_DRAW_MOTION_VECTORS || p_viewport->force_motion_vectors ||
+			p_viewport->use_frame_interpolation;
 }
 
 void RendererViewport::viewport_set_active(RID p_viewport, bool p_active) {
@@ -1313,6 +1376,9 @@ void RendererViewport::viewport_set_disable_3d(RID p_viewport, bool p_disable) {
 	Viewport *viewport = viewport_owner.get_or_null(p_viewport);
 	ERR_FAIL_NULL(viewport);
 
+	if (viewport->disable_3d != p_disable) {
+		_viewport_reset_frame_interpolation(viewport);
+	}
 	viewport->disable_3d = p_disable;
 }
 
@@ -1320,6 +1386,9 @@ void RendererViewport::viewport_attach_camera(RID p_viewport, RID p_camera) {
 	Viewport *viewport = viewport_owner.get_or_null(p_viewport);
 	ERR_FAIL_NULL(viewport);
 
+	if (viewport->camera != p_camera) {
+		_viewport_reset_frame_interpolation(viewport);
+	}
 	viewport->camera = p_camera;
 }
 
@@ -1331,6 +1400,9 @@ void RendererViewport::viewport_set_scenario(RID p_viewport, RID p_scenario) {
 		RSG::scene->scenario_remove_viewport_visibility_mask(viewport->scenario, p_viewport);
 	}
 
+	if (viewport->scenario != p_scenario) {
+		_viewport_reset_frame_interpolation(viewport);
+	}
 	viewport->scenario = p_scenario;
 	if (viewport->use_occlusion_culling) {
 		RendererSceneOcclusionCull::get_singleton()->buffer_set_scenario(p_viewport, p_scenario);
@@ -1492,6 +1564,73 @@ void RendererViewport::viewport_set_use_taa(RID p_viewport, bool p_use_taa) {
 	}
 
 	_configure_3d_render_buffers(viewport);
+}
+
+bool RendererViewport::is_frame_interpolation_supported() {
+#ifdef RD_ENABLED
+	return OS::get_singleton()->get_current_rendering_method() == "forward_plus" && RendererRD::FrameInterpolation::get_method() != RendererRD::FrameInterpolation::METHOD_NONE;
+#else
+	return false;
+#endif
+}
+
+bool RendererViewport::has_held_frame() const {
+	for (const Viewport *vp : active_viewports) {
+		if (vp->use_frame_interpolation && vp->render_buffers.is_valid() && vp->render_buffers->has_held_frame()) {
+			return true;
+		}
+	}
+	return false;
+}
+
+void RendererViewport::viewport_set_frame_interpolation(RID p_viewport, bool p_enable) {
+	Viewport *viewport = viewport_owner.get_or_null(p_viewport);
+	ERR_FAIL_NULL(viewport);
+
+	if (p_enable && !is_frame_interpolation_supported()) {
+		WARN_PRINT_ONCE("Frame interpolation is not supported by this device and renderer.");
+		return;
+	}
+
+	if (viewport->use_frame_interpolation == p_enable) {
+		return;
+	}
+
+	bool motion_vectors_before = _viewport_requires_motion_vectors(viewport);
+	viewport->use_frame_interpolation = p_enable;
+
+	bool motion_vectors_after = _viewport_requires_motion_vectors(viewport);
+	if (motion_vectors_before != motion_vectors_after) {
+		num_viewports_with_motion_vectors += motion_vectors_after ? 1 : -1;
+	}
+
+	if (p_enable) {
+		num_viewports_with_frame_interpolation.increment();
+	} else {
+		num_viewports_with_frame_interpolation.decrement();
+		if (viewport->render_buffers.is_valid()) {
+			viewport->render_buffers->set_use_frame_interpolation(false);
+		}
+	}
+}
+
+void RendererViewport::viewport_reset_frame_interpolation(RID p_viewport) {
+	Viewport *viewport = viewport_owner.get_or_null(p_viewport);
+	ERR_FAIL_NULL(viewport);
+
+	_viewport_reset_frame_interpolation(viewport);
+}
+
+void RendererViewport::_viewport_reset_frame_interpolation(Viewport *p_viewport) {
+	// A frame that is held back is still shown, only the next one starts over.
+	p_viewport->frame_interpolation_reset_requested = p_viewport->use_frame_interpolation;
+}
+
+Vector2i RendererViewport::viewport_get_frame_interpolation_counts(RID p_viewport) const {
+	const Viewport *viewport = viewport_owner.get_or_null(p_viewport);
+	ERR_FAIL_NULL_V(viewport, Vector2i());
+
+	return Vector2i(viewport->frame_interpolation_real_count.get(), viewport->frame_interpolation_interpolated_count.get());
 }
 
 void RendererViewport::viewport_set_use_debanding(RID p_viewport, bool p_use_debanding) {
@@ -1712,6 +1851,10 @@ bool RendererViewport::free(RID p_rid) {
 
 		if (_viewport_requires_motion_vectors(viewport)) {
 			num_viewports_with_motion_vectors--;
+		}
+
+		if (viewport->use_frame_interpolation) {
+			num_viewports_with_frame_interpolation.decrement();
 		}
 
 		viewport_owner.free(p_rid);

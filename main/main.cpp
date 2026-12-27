@@ -4961,6 +4961,29 @@ static uint64_t physics_process_max = 0;
 static uint64_t process_max = 0;
 static uint64_t navigation_process_max = 0;
 
+// With frame interpolation, every other iteration only brings the last rendered frame to the screen, with fresh input and 2D content.
+// Neither the game nor its clock advance.
+static bool _show_held_frame() {
+	if (movie_writer || OS::get_singleton()->is_in_low_processor_usage_mode() ||
+			!RenderingServer::get_singleton()->is_render_loop_enabled() || !DisplayServer::get_singleton()->can_any_window_draw()) {
+		return false;
+	}
+
+	if (Input::get_singleton()->is_agile_input_event_flushing()) {
+		Input::get_singleton()->flush_buffered_events();
+	}
+	message_queue->flush();
+
+	if (!RenderingServer::get_singleton()->draw_held_frame()) {
+		return false;
+	}
+
+	if (fixed_fps == -1) {
+		OS::get_singleton()->add_frame_delay(DisplayServer::get_singleton()->window_can_draw(), false);
+	}
+	return true;
+}
+
 // Return false means iterating further, returning true means `OS::run`
 // will terminate the program. In case of failure, the OS exit code needs
 // to be set explicitly here (defaults to EXIT_SUCCESS).
@@ -4968,6 +4991,11 @@ bool Main::iteration() {
 	GodotProfileZone("Main::iteration");
 	GodotProfileZoneGroupedFirst(_profile_zone, "prepare");
 	iterating++;
+
+	if (unlikely(RenderingServer::get_singleton()->is_frame_interpolation_used()) && !force_redraw_requested && _show_held_frame()) {
+		iterating--;
+		return false;
+	}
 
 	const uint64_t ticks = OS::get_singleton()->get_ticks_usec();
 	Engine::get_singleton()->_frame_ticks = ticks;

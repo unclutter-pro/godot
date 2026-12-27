@@ -114,4 +114,10 @@ public:
 	virtual void set_texture_mipmap_bias(float p_texture_mipmap_bias) = 0;
 	virtual void set_anisotropic_filtering_level(RSE::ViewportAnisotropicFiltering p_anisotropic_filtering_level) = 0;
 	virtual void set_use_debanding(bool p_use_debanding) = 0;
+
+	// Frame interpolation, only implemented by the Forward+ renderer.
+	virtual void set_use_frame_interpolation(bool p_enable) {}
+	virtual void reset_frame_interpolation() {}
+	virtual bool has_held_frame() const { return false; } // Whether an interpolated picture is in the render target, and the real one is waiting.
+	virtual void show_held_frame() {} // Puts the real picture into the render target.
 };

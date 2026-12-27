@@ -378,6 +378,7 @@ public:
 
 	void update_visibility_notifiers();
 	void update_dirty_items();
+	void update_held_frame();
 
 	void _update_dirty_item(Item *p_item);
 

@@ -2566,6 +2566,15 @@ void RendererCanvasCull::update_dirty_items() {
 	RSG::utilities->update_dirty_resources();
 }
 
+void RendererCanvasCull::update_held_frame() {
+	while (_item_update_list.first()) {
+		_update_dirty_item(_item_update_list.first()->self());
+	}
+
+	// Meshes and skeletons have to wait. Their previous state is measured in rendered frames.
+	RSG::utilities->update_dirty_materials();
+}
+
 void RendererCanvasCull::_update_dirty_item(Item *p_item) {
 	if (p_item->update_dependencies) {
 		RID material = p_item->material;

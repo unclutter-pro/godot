@@ -1171,6 +1171,18 @@ vec3 encode24(vec3 v) {
 }
 #endif // MODE_RENDER_NORMAL_ROUGHNESS
 
+#ifdef MOTION_VECTORS
+void write_motion_vector(in SceneData scene_data) {
+	vec2 position_clip = (screen_position.xy / screen_position.w) - scene_data.taa_jitter;
+	vec2 prev_position_clip = (prev_screen_position.xy / prev_screen_position.w) - scene_data_block.prev_data.taa_jitter;
+
+	vec2 position_uv = position_clip * vec2(0.5, 0.5);
+	vec2 prev_position_uv = prev_position_clip * vec2(0.5, 0.5);
+
+	motion_vector = prev_position_uv - position_uv;
+}
+#endif // MOTION_VECTORS
+
 void fragment_shader(in SceneData scene_data) {
 	uint instance_index = instance_index_interp;
 
@@ -1487,6 +1499,20 @@ void fragment_shader(in SceneData scene_data) {
 	}
 #endif // MODE_RENDER_MATERIAL
 #endif
+
+#if defined(MOTION_VECTORS) && !defined(MODE_RENDER_DEPTH)
+	if (bool(scene_data.flags & SCENE_DATA_FLAGS_MOTION_VECTORS_ONLY)) {
+		// Nobody looks at the color, so there is no need to light it.
+#ifdef MODE_SEPARATE_SPECULAR
+		diffuse_buffer = vec4(0.0);
+		specular_buffer = vec4(0.0);
+#else
+		frag_color = vec4(0.0);
+#endif // MODE_SEPARATE_SPECULAR
+		write_motion_vector(scene_data);
+		return;
+	}
+#endif // MOTION_VECTORS && !MODE_RENDER_DEPTH
 
 	/////////////////////// FOG //////////////////////
 #ifndef MODE_RENDER_DEPTH
@@ -3205,13 +3231,7 @@ void fragment_shader(in SceneData scene_data) {
 
 #endif //MODE_RENDER_DEPTH
 #ifdef MOTION_VECTORS
-	vec2 position_clip = (screen_position.xy / screen_position.w) - scene_data.taa_jitter;
-	vec2 prev_position_clip = (prev_screen_position.xy / prev_screen_position.w) - scene_data_block.prev_data.taa_jitter;
-
-	vec2 position_uv = position_clip * vec2(0.5, 0.5);
-	vec2 prev_position_uv = prev_position_clip * vec2(0.5, 0.5);
-
-	motion_vector = prev_position_uv - position_uv;
+	write_motion_vector(scene_data);
 #endif
 }
 

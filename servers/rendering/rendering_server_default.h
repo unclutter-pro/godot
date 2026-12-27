@@ -89,6 +89,8 @@ class RenderingServerDefault : public RenderingServer {
 	void _thread_loop();
 
 	void _draw(bool p_swap_buffers, double frame_step);
+	void _draw_held_frame();
+	void _update_frame_profile();
 	void _run_post_draw_steps();
 	void _init();
 	void _finish();
@@ -802,6 +804,12 @@ public:
 	FUNC2(viewport_set_use_taa, RID, bool)
 	FUNC2(viewport_set_use_debanding, RID, bool)
 	FUNC2(viewport_set_force_motion_vectors, RID, bool)
+
+	virtual bool is_frame_interpolation_supported() const override { return RendererViewport::is_frame_interpolation_supported(); }
+	FUNC2(viewport_set_frame_interpolation, RID, bool)
+	FUNC1(viewport_reset_frame_interpolation, RID)
+	virtual Vector2i viewport_get_frame_interpolation_counts(RID p_viewport) const override { return RSG::viewport->viewport_get_frame_interpolation_counts(p_viewport); } // Doesn't need to wait for the render thread.
+
 	FUNC2(viewport_set_use_occlusion_culling, RID, bool)
 	FUNC1(viewport_set_occlusion_rays_per_thread, int)
 	FUNC1(viewport_set_occlusion_culling_build_quality, RSE::ViewportOcclusionCullingBuildQuality)
@@ -1214,6 +1222,8 @@ public:
 	virtual void request_frame_drawn_callback(const Callable &p_callable) override;
 
 	virtual void draw(bool p_present, double frame_step) override;
+	virtual bool is_frame_interpolation_used() const override { return RSG::viewport->is_frame_interpolation_used(); }
+	virtual bool draw_held_frame() override;
 	virtual void sync() override;
 	virtual bool has_changed() const override;
 	virtual void init() override;

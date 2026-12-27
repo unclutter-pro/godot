@@ -2912,6 +2912,10 @@ void RenderingServer::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("viewport_set_screen_space_aa", "viewport", "mode"), &RenderingServer::viewport_set_screen_space_aa);
 	ClassDB::bind_method(D_METHOD("viewport_set_use_taa", "viewport", "enable"), &RenderingServer::viewport_set_use_taa);
 	ClassDB::bind_method(D_METHOD("viewport_set_use_debanding", "viewport", "enable"), &RenderingServer::viewport_set_use_debanding);
+	ClassDB::bind_method(D_METHOD("is_frame_interpolation_supported"), &RenderingServer::is_frame_interpolation_supported);
+	ClassDB::bind_method(D_METHOD("viewport_set_frame_interpolation", "viewport", "enable"), &RenderingServer::viewport_set_frame_interpolation);
+	ClassDB::bind_method(D_METHOD("viewport_reset_frame_interpolation", "viewport"), &RenderingServer::viewport_reset_frame_interpolation);
+	ClassDB::bind_method(D_METHOD("viewport_get_frame_interpolation_counts", "viewport"), &RenderingServer::viewport_get_frame_interpolation_counts);
 	ClassDB::bind_method(D_METHOD("viewport_set_use_occlusion_culling", "viewport", "enable"), &RenderingServer::viewport_set_use_occlusion_culling);
 	ClassDB::bind_method(D_METHOD("viewport_set_occlusion_rays_per_thread", "rays_per_thread"), &RenderingServer::viewport_set_occlusion_rays_per_thread);
 	ClassDB::bind_method(D_METHOD("viewport_set_occlusion_culling_build_quality", "quality"), &RenderingServer::viewport_set_occlusion_culling_build_quality);

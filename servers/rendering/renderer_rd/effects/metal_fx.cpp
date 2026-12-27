@@ -213,4 +213,103 @@ void MFXTemporalEffect::callback(RDD *p_driver, RDD::CommandBufferID p_command_b
 
 #endif
 
+#ifdef METAL_MFXFRAMEINTERPOLATION_ENABLED
+
+#pragma mark - Frame Interpolator
+
+MFXFrameInterpolationContext::~MFXFrameInterpolationContext() {
+	if (interpolator) {
+		interpolator->release();
+	}
+}
+
+MFXFrameInterpolationContext *MFXFrameInterpolationEffect::create_context(const CreateParams &p_params) const {
+	DEV_ASSERT(RD::get_singleton()->has_feature(RD::SUPPORTS_METALFX_FRAME_INTERPOLATION));
+
+	RenderingDeviceDriverMetal *rdd = (RenderingDeviceDriverMetal *)RD::get_singleton()->get_device_driver();
+	PixelFormats &pf = rdd->get_pixel_formats();
+	MTL::Device *dev = rdd->get_device();
+
+	NS::SharedPtr<MTLFX::FrameInterpolatorDescriptor> desc = NS::TransferPtr(MTLFX::FrameInterpolatorDescriptor::alloc()->init());
+	desc->setInputWidth((NS::UInteger)p_params.input_size.width);
+	desc->setInputHeight((NS::UInteger)p_params.input_size.height);
+
+	desc->setOutputWidth((NS::UInteger)p_params.output_size.width);
+	desc->setOutputHeight((NS::UInteger)p_params.output_size.height);
+
+	desc->setColorTextureFormat((MTL::PixelFormat)pf.getMTLPixelFormat(p_params.color_format));
+	desc->setDepthTextureFormat((MTL::PixelFormat)pf.getMTLPixelFormat(p_params.depth_format));
+	desc->setMotionTextureFormat((MTL::PixelFormat)pf.getMTLPixelFormat(p_params.motion_format));
+	desc->setOutputTextureFormat((MTL::PixelFormat)pf.getMTLPixelFormat(p_params.output_format));
+
+	MTLFX::FrameInterpolator *interpolator = desc->newFrameInterpolator(dev);
+	if (interpolator == nullptr) {
+		return nullptr;
+	}
+
+	MFXFrameInterpolationContext *context = memnew(MFXFrameInterpolationContext);
+	context->interpolator = interpolator;
+	return context;
+}
+
+void MFXFrameInterpolationEffect::process(MFXFrameInterpolationContext *p_ctx, const Params &p_params) {
+	RenderingDevice *rd = RD::get_singleton();
+
+	CallbackArgs *userdata = args_allocator.alloc();
+	userdata->owner = this;
+	userdata->interpolator = p_ctx->interpolator;
+	userdata->color = RDD::TextureID(rd->get_driver_resource(RDC::DRIVER_RESOURCE_TEXTURE, p_params.color));
+	userdata->prev_color = RDD::TextureID(rd->get_driver_resource(RDC::DRIVER_RESOURCE_TEXTURE, p_params.prev_color));
+	userdata->depth = RDD::TextureID(rd->get_driver_resource(RDC::DRIVER_RESOURCE_TEXTURE, p_params.depth));
+	userdata->motion = RDD::TextureID(rd->get_driver_resource(RDC::DRIVER_RESOURCE_TEXTURE, p_params.motion));
+	userdata->dst = RDD::TextureID(rd->get_driver_resource(RDC::DRIVER_RESOURCE_TEXTURE, p_params.dst));
+	userdata->params = p_params;
+
+	RD::CallbackResource res[5] = {
+		{ .rid = p_params.color, .usage = RD::CALLBACK_RESOURCE_USAGE_TEXTURE_SAMPLE },
+		{ .rid = p_params.depth, .usage = RD::CALLBACK_RESOURCE_USAGE_TEXTURE_SAMPLE },
+		{ .rid = p_params.motion, .usage = RD::CALLBACK_RESOURCE_USAGE_TEXTURE_SAMPLE },
+		{ .rid = p_params.dst, .usage = RD::CALLBACK_RESOURCE_USAGE_STORAGE_IMAGE_READ_WRITE },
+		{ .rid = p_params.prev_color, .usage = RD::CALLBACK_RESOURCE_USAGE_TEXTURE_SAMPLE },
+	};
+	// The first picture after a reset is its own predecessor. A resource can only be listed once.
+	uint32_t res_count = p_params.prev_color == p_params.color ? 4 : 5;
+	rd->driver_callback_add((RDD::DriverCallback)MFXFrameInterpolationEffect::callback, userdata, VectorView<RD::CallbackResource>(res, res_count));
+}
+
+void MFXFrameInterpolationEffect::callback(RDD *p_driver, RDD::CommandBufferID p_command_buffer, CallbackArgs *p_userdata) {
+	MDCommandBufferBase *obj = (MDCommandBufferBase *)(p_command_buffer.id);
+	obj->end();
+
+	const Params &params = p_userdata->params;
+	MTLFX::FrameInterpolator *interpolator = p_userdata->interpolator;
+	interpolator->setFence(obj->external_pass_fence());
+	interpolator->setColorTexture(reinterpret_cast<MTL::Texture *>(p_userdata->color.id));
+	interpolator->setPrevColorTexture(reinterpret_cast<MTL::Texture *>(p_userdata->prev_color.id));
+	interpolator->setDepthTexture(reinterpret_cast<MTL::Texture *>(p_userdata->depth.id));
+	interpolator->setMotionTexture(reinterpret_cast<MTL::Texture *>(p_userdata->motion.id));
+	interpolator->setOutputTexture(reinterpret_cast<MTL::Texture *>(p_userdata->dst.id));
+	interpolator->setMotionVectorScaleX(params.motion_vector_scale.x);
+	interpolator->setMotionVectorScaleY(params.motion_vector_scale.y);
+	interpolator->setJitterOffsetX(params.jitter_offset.x);
+	interpolator->setJitterOffsetY(params.jitter_offset.y);
+	interpolator->setDeltaTime(params.delta_time);
+	interpolator->setNearPlane(params.z_near);
+	interpolator->setFarPlane(params.z_far);
+	interpolator->setFieldOfView(params.fovy);
+	interpolator->setAspectRatio(params.aspect);
+	interpolator->setDepthReversed(true); // Godot uses reverse Z per https://github.com/godotengine/godot/pull/88328
+	// The user interface is drawn over the finished picture later, the interpolator never sees it.
+	interpolator->setIsUITextureComposited(false);
+	interpolator->setShouldResetHistory(params.reset);
+
+	MTL3::MDCommandBuffer *cmd = (MTL3::MDCommandBuffer *)(p_command_buffer.id);
+	interpolator->encodeToCommandBuffer(cmd->get_command_buffer());
+	obj->retain_resource(interpolator);
+
+	CallbackArgs::free(&p_userdata);
+}
+
+#endif
+
 #endif

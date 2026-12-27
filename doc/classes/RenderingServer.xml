@@ -2116,6 +2116,12 @@
 				[b]Warning:[/b] This function is primarily intended for editor usage. For in-game use cases, prefer physics collision.
 			</description>
 		</method>
+		<method name="is_frame_interpolation_supported">
+			<return type="bool" />
+			<description>
+				Returns [code]true[/code] if [method viewport_set_frame_interpolation] can be used with the current device and renderer. This requires the Forward+ renderer and the MetalFX frame interpolator (macOS 26, iOS 26 or tvOS 26).
+			</description>
+		</method>
 		<method name="is_on_render_thread">
 			<return type="bool" />
 			<description>
@@ -4161,6 +4167,13 @@
 				[b]Note:[/b] The equivalent node is [Viewport].
 			</description>
 		</method>
+		<method name="viewport_get_frame_interpolation_counts" qualifiers="const">
+			<return type="Vector2i" />
+			<param index="0" name="viewport" type="RID" />
+			<description>
+				Returns how many frames the viewport has shown since frame interpolation was used for the first time. [code]x[/code] is the number of rendered frames, [code]y[/code] the number of interpolated ones. See [method viewport_set_frame_interpolation].
+			</description>
+		</method>
 		<method name="viewport_get_measured_render_time_cpu" qualifiers="const">
 			<return type="float" />
 			<param index="0" name="viewport" type="RID" />
@@ -4228,6 +4241,13 @@
 			<param index="1" name="canvas" type="RID" />
 			<description>
 				Detaches a viewport from a canvas.
+			</description>
+		</method>
+		<method name="viewport_reset_frame_interpolation">
+			<return type="void" />
+			<param index="0" name="viewport" type="RID" />
+			<description>
+				Tells the viewport that its next frame has nothing in common with the previous one, for example because the camera was moved to another place. No frame is interpolated between the two. Changing the camera, the scenario or the size of the viewport, and very fast turns of the camera are detected automatically. See [method viewport_set_frame_interpolation].
 			</description>
 		</method>
 		<method name="viewport_set_active">
@@ -4332,6 +4352,16 @@
 			<param index="1" name="mode" type="int" enum="RenderingServer.ViewportEnvironmentMode" />
 			<description>
 				Sets the viewport's environment mode which allows enabling or disabling rendering of 3D environment over 2D canvas. When disabled, 2D will not be affected by the environment. When enabled, 2D will be affected by the environment if the environment background mode is [constant ENV_BG_CANVAS]. The default behavior is to inherit the setting from the viewport's parent. If the topmost parent is also set to [constant VIEWPORT_ENVIRONMENT_INHERIT], then the behavior will be the same as if it was set to [constant VIEWPORT_ENVIRONMENT_ENABLED].
+			</description>
+		</method>
+		<method name="viewport_set_frame_interpolation">
+			<return type="void" />
+			<param index="0" name="viewport" type="RID" />
+			<param index="1" name="enable" type="bool" />
+			<description>
+				If [code]true[/code], a frame computed by the GPU is shown between every two rendered frames of the viewport's 3D scene. While this is active, only every other iteration of the main loop processes and renders the scene. The one in between only handles input events and deferred calls, draws 2D content again and shows the frame rendered before. 2D content is never interpolated.
+				[member Engine.max_fps] counts all frames that are shown, whereas [method Engine.get_frames_per_second] and [signal frame_post_draw] only count rendered ones. The viewport's texture contains the interpolated frame when [signal frame_post_draw] is emitted.
+				Only does something if [method is_frame_interpolation_supported] returns [code]true[/code]. Viewports with a transparent background, 2D MSAA, an orthogonal camera or more than one view, and environments with [constant ENV_BG_CANVAS] show rendered frames only. Vertices moved by a shader are treated as if they stood still, unless another feature such as temporal antialiasing needs motion vectors anyway.
 			</description>
 		</method>
 		<method name="viewport_set_fsr_sharpness">

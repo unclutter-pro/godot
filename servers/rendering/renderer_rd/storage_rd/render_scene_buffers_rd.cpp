@@ -32,6 +32,8 @@
 #include "render_scene_buffers_rd.compat.inc"
 
 #include "core/object/class_db.h"
+#include "servers/rendering/renderer_rd/effects/copy_effects.h"
+#include "servers/rendering/renderer_rd/effects/frame_interpolation.h"
 #include "servers/rendering/renderer_rd/storage_rd/texture_storage.h"
 #include "servers/rendering/rendering_device_binds.h"
 #include "servers/rendering/rendering_server.h" // IWYU pragma: keep // Needed to bind RSE enums.
@@ -254,6 +256,48 @@ void RenderSceneBuffersRD::set_anisotropic_filtering_level(RSE::ViewportAnisotro
 
 void RenderSceneBuffersRD::set_use_debanding(bool p_use_debanding) {
 	use_debanding = p_use_debanding;
+}
+
+void RenderSceneBuffersRD::set_use_frame_interpolation(bool p_enable) {
+	if (p_enable == has_custom_data(RB_SCOPE_FRAME_INTERPOLATION)) {
+		return;
+	}
+
+	if (p_enable) {
+		Ref<RendererRD::RenderBufferFrameInterpolation> data;
+		data.instantiate();
+		set_custom_data(RB_SCOPE_FRAME_INTERPOLATION, data);
+	} else {
+		set_custom_data(RB_SCOPE_FRAME_INTERPOLATION, Ref<RenderBufferCustomDataRD>());
+		clear_context(RB_SCOPE_FRAME_INTERPOLATION);
+	}
+}
+
+void RenderSceneBuffersRD::reset_frame_interpolation() {
+	if (has_custom_data(RB_SCOPE_FRAME_INTERPOLATION)) {
+		Ref<RendererRD::RenderBufferFrameInterpolation> data = get_custom_data(RB_SCOPE_FRAME_INTERPOLATION);
+		data->reset();
+	}
+}
+
+bool RenderSceneBuffersRD::has_held_frame() const {
+	if (!data_buffers.has(RB_SCOPE_FRAME_INTERPOLATION)) {
+		return false;
+	}
+	Ref<RendererRD::RenderBufferFrameInterpolation> data = get_custom_data(RB_SCOPE_FRAME_INTERPOLATION);
+	return data->held;
+}
+
+void RenderSceneBuffersRD::show_held_frame() {
+	ERR_FAIL_COND(!has_held_frame());
+	Ref<RendererRD::RenderBufferFrameInterpolation> data = get_custom_data(RB_SCOPE_FRAME_INTERPOLATION);
+
+	RD::get_singleton()->draw_command_begin_label("Show Held Frame");
+	RID framebuffer = RendererRD::TextureStorage::get_singleton()->render_target_get_rd_framebuffer(render_target);
+	RendererRD::CopyEffects::get_singleton()->copy_to_fb_rect(data->history[data->current], framebuffer, Rect2i(Point2i(), target_size));
+	RD::get_singleton()->draw_command_end_label();
+
+	data->held = false;
 }
 
 #ifdef METAL_ENABLED
