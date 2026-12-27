@@ -62,6 +62,7 @@ layout(set = 3, binding = 0) uniform sampler3D source_color_correction;
 #define FLAG_USE_FXAA (1 << 4)
 #define FLAG_USE_8_BIT_DEBANDING (1 << 5)
 #define FLAG_CONVERT_TO_SRGB (1 << 6)
+#define FLAG_USE_CALM (1 << 7)
 
 layout(push_constant, std430) uniform Params {
 	vec3 bcs;
@@ -851,11 +852,30 @@ vec3 screen_space_dither(vec2 frag_coord, float bit_alignment_diviser) {
 	return (dither.rgb - 0.5) / bit_alignment_diviser;
 }
 
+// A spatial upscaler sharpens whatever jumps from pixel to pixel as the camera moves. A trace of the four neighbors calms it.
+// Compressed below one, a single highlight weighs no more among its neighbors than it will be seen.
+#ifndef USE_MULTIVIEW
+vec3 calm_fetch(ivec2 p) {
+	vec3 c = max(texelFetch(source_color, clamp(p, ivec2(0), textureSize(source_color, 0) - 1), 0).rgb, vec3(0.0f));
+	return c / (1.0f + max(c.r, max(c.g, c.b)));
+}
+vec3 calm(vec3 c) {
+	ivec2 p = ivec2(gl_FragCoord.xy);
+	c = max(c, vec3(0.0f));
+	vec3 around = calm_fetch(p + ivec2(1, 0)) + calm_fetch(p - ivec2(1, 0)) + calm_fetch(p + ivec2(0, 1)) + calm_fetch(p - ivec2(0, 1));
+	c = mix(c / (1.0f + max(c.r, max(c.g, c.b))), around * 0.25f, 0.4f);
+	return c / max(1.0f - max(c.r, max(c.g, c.b)), 1.0f / 4096.0f);
+}
+#endif
+
 void main() {
 #ifdef USE_MULTIVIEW
 	vec4 color = textureLod(source_color, vec3(uv_interp, ViewIndex), 0.0f);
 #else
 	vec4 color = textureLod(source_color, uv_interp, 0.0f);
+	if (bool(params.flags & FLAG_USE_CALM)) {
+		color.rgb = calm(color.rgb);
+	}
 #endif
 	color.rgb *= params.luminance_multiplier;
 

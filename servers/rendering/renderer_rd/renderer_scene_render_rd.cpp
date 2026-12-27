@@ -729,6 +729,7 @@ void RendererSceneRenderRD::_render_buffers_post_process_and_tonemap(const Rende
 		}
 
 		tonemap.use_fxaa = use_fxaa;
+		tonemap.use_calm = calm_before_upscaling && spatial_upscaler != nullptr;
 		tonemap.texture_size = Vector2i(color_size.x, color_size.y);
 
 		if (p_render_data->environment.is_valid()) {
@@ -1801,6 +1802,8 @@ RendererSceneRenderRD::RendererSceneRenderRD() {
 }
 
 void RendererSceneRenderRD::init() {
+	// The game looks for this setting to learn whether the engine does it.
+	calm_before_upscaling = GLOBAL_DEF("rendering/scaling_3d/calm_before_upscaling", true);
 	max_cluster_elements = get_max_elements();
 	RendererRD::LightStorage::get_singleton()->set_max_cluster_elements(max_cluster_elements);
 
