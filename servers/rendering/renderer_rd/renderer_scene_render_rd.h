@@ -78,6 +78,7 @@ protected:
 	/* ENVIRONMENT */
 
 	bool glow_bicubic_upscale = false;
+	bool calm_before_upscaling = true;
 
 	bool use_physical_light_units = false;
 

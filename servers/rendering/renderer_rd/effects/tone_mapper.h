@@ -75,6 +75,7 @@ private:
 		TONEMAP_FLAG_USE_FXAA = (1 << 4),
 		TONEMAP_FLAG_USE_8_BIT_DEBANDING = (1 << 5),
 		TONEMAP_FLAG_CONVERT_TO_SRGB = (1 << 6),
+		TONEMAP_FLAG_USE_CALM = (1 << 7),
 	};
 
 	enum FlagsMobile {
@@ -195,6 +196,7 @@ public:
 		RID color_correction_texture;
 
 		bool use_fxaa = false;
+		bool use_calm = false; // Soften by a trace before a spatial upscaler sharpens.
 		enum DebandingMode {
 			DEBANDING_MODE_DISABLED,
 			DEBANDING_MODE_8_BIT,
