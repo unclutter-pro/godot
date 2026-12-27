@@ -31,6 +31,7 @@
 #pragma once
 
 #include "core/templates/paged_allocator.h"
+#include "core/templates/safe_refcount.h"
 #include "drivers/metal/metal_allocator.h"
 #include "drivers/metal/metal_device_profile.h"
 #include "drivers/metal/metal_objects_shared.h"
@@ -98,10 +99,22 @@ protected:
 	RDD::FragmentShadingRateCapabilities fsr_capabilities;
 	RDD::FragmentDensityMapCapabilities fdm_capabilities;
 
-	NS::SharedPtr<MTL::BinaryArchive> archive;
-	uint32_t archive_count = 0;
+	NS::SharedPtr<MTL::BinaryArchive> archive; // From the last run, only read.
+	NS::SharedPtr<MTL::BinaryArchive> archive_next; // Only touched on archive_queue, as are the next two.
+	uint32_t archive_unsaved = 0;
+	uint64_t archive_saved = 0;
+	String archive_path;
+	dispatch_queue_t archive_queue = nullptr;
+	SafeNumeric<uint64_t> archive_wish;
+	SafeNumeric<uint32_t> archive_hits;
+	SafeNumeric<uint32_t> archive_misses;
+	SafeFlag archive_closing;
 	// DEV: When true, attempting to create a pipeline will fail if it cannot use the archive.
 	bool archive_fail_on_miss = false;
+	NS::SharedPtr<MTL::BinaryArchive> _archive_open(bool p_from_file);
+	template <typename D, typename Add>
+	void _archive_add(NS::SharedPtr<D> p_desc, Add p_add);
+	void _archive_save();
 
 #pragma mark - Copy Queue
 

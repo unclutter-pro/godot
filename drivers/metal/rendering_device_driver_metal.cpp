@@ -52,6 +52,8 @@
 
 #include "core/config/engine.h"
 #include "core/config/project_settings.h"
+#include "core/io/dir_access.h"
+#include "core/io/file_access.h"
 #include "core/io/marshalls.h"
 #include "core/os/os.h"
 #include "core/string/ustring.h"
@@ -1637,39 +1639,110 @@ String RenderingDeviceDriverMetal::_pipeline_get_cache_path() const {
 	return path;
 }
 
+// Finished pipelines outlive the app here. macOS keeps them as well, but only for one build of the app: after every
+// update it translated all of them anew. `archive` is what the last run left behind and is only read. Whatever it lacks
+// goes into `archive_next` on a queue of its own, which also writes the file, so nothing here ever waits for the disk.
+
 bool RenderingDeviceDriverMetal::pipeline_cache_create(const Vector<uint8_t> &p_data) {
-	return false;
-	// TODO: Convert to metal-cpp when pipeline caching is re-enabled
-	// CharString path = _pipeline_get_cache_path().utf8();
-	// NS::SharedPtr<MTL::BinaryArchiveDescriptor> desc = NS::TransferPtr(MTL::BinaryArchiveDescriptor::alloc()->init());
-	// NS::Error *error = nullptr;
-	// archive = NS::TransferPtr(device->newBinaryArchive(desc.get(), &error));
-	// return true;
+	if (OS::get_singleton()->get_environment("GODOT_MTL_ARCHIVE") == "0") {
+		return false;
+	}
+	archive_path = _pipeline_get_cache_path();
+	DirAccess::make_dir_recursive_absolute(archive_path.get_base_dir());
+	archive = _archive_open(FileAccess::exists(archive_path));
+	if (archive && !FileAccess::exists(archive_path)) {
+		// Nothing in it yet, so nobody needs to look.
+		archive = nullptr;
+	}
+	archive_queue = dispatch_queue_create("org.godotengine.godot.metal.archive", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0));
+	print_verbose(vformat("Metal pipeline archive: %s", archive ? archive_path : String("none yet")));
+	return true;
+}
+
+NS::SharedPtr<MTL::BinaryArchive> RenderingDeviceDriverMetal::_archive_open(bool p_from_file) {
+	NS::SharedPtr<MTL::BinaryArchiveDescriptor> desc = NS::TransferPtr(MTL::BinaryArchiveDescriptor::alloc()->init());
+	NS::Error *error = nullptr;
+	if (p_from_file) {
+		desc->setUrl(NS::URL::fileURLWithPath(NS::String::string(archive_path.utf8().get_data(), NS::UTF8StringEncoding)));
+		NS::SharedPtr<MTL::BinaryArchive> res = NS::TransferPtr(device->newBinaryArchive(desc.get(), &error));
+		if (res) {
+			return res;
+		}
+		// Another system or a broken file: begin anew.
+		print_verbose(vformat("Metal pipeline archive: cannot be used, %s", error ? String::utf8(error->localizedDescription()->utf8String()) : String()));
+		DirAccess::remove_absolute(archive_path);
+		desc->setUrl(nullptr);
+		error = nullptr;
+	}
+	return NS::TransferPtr(device->newBinaryArchive(desc.get(), &error));
+}
+
+template <typename D, typename Add>
+void RenderingDeviceDriverMetal::_archive_add(NS::SharedPtr<D> p_desc, Add p_add) {
+	if (!archive_queue) {
+		return;
+	}
+	archive_misses.increment();
+	const uint64_t now = archive_wish.increment();
+	p_desc->setBinaryArchives(nullptr);
+	dispatch_async(archive_queue, ^{
+		if (archive_closing.is_set()) {
+			return;
+		}
+		NS::SharedPtr<NS::AutoreleasePool> pool = NS::TransferPtr(NS::AutoreleasePool::alloc()->init());
+		if (!archive_next) {
+			archive_next = _archive_open(FileAccess::exists(archive_path));
+		}
+		NS::Error *error = nullptr;
+		if (archive_next && p_add(archive_next.get(), p_desc.get(), &error)) {
+			archive_unsaved++;
+		}
+		// Written when nobody waits any more, but not all the time. The rest follows when the game closes.
+		if (archive_wish.get() == now && OS::get_singleton()->get_ticks_msec() > archive_saved + 8000) {
+			_archive_save();
+			archive_saved = OS::get_singleton()->get_ticks_msec();
+		}
+	});
+}
+
+void RenderingDeviceDriverMetal::_archive_save() {
+	if (!archive_next || archive_unsaved == 0) {
+		return;
+	}
+	NS::SharedPtr<NS::AutoreleasePool> pool = NS::TransferPtr(NS::AutoreleasePool::alloc()->init());
+	// Next to it first: the old file may still be read, and a torn one would be worse than none.
+	const String beside = archive_path + ".new";
+	NS::Error *error = nullptr;
+	if (archive_next->serializeToURL(NS::URL::fileURLWithPath(NS::String::string(beside.utf8().get_data(), NS::UTF8StringEncoding)), &error)) {
+		DirAccess::rename_absolute(beside, archive_path);
+		print_verbose(vformat("Metal pipeline archive: %d new", archive_unsaved));
+		archive_unsaved = 0;
+	} else {
+		print_verbose(vformat("Metal pipeline archive: not written, %s", error ? String::utf8(error->localizedDescription()->utf8String()) : String()));
+	}
 }
 
 void RenderingDeviceDriverMetal::pipeline_cache_free() {
+	if (archive_queue) {
+		print_verbose(vformat("Metal pipeline archive: %d found, %d not", archive_hits.get(), archive_misses.get()));
+		archive_closing.set();
+		// What still waits is skipped, the next run finds it missing again. This block is the last one.
+		dispatch_sync(archive_queue, ^{
+			_archive_save();
+			archive_next = nullptr;
+		});
+		dispatch_release(archive_queue);
+		archive_queue = nullptr;
+	}
 	archive = nullptr;
 }
 
 size_t RenderingDeviceDriverMetal::pipeline_cache_query_size() {
-	return archive_count * 1024;
+	// Always the same, so that nobody asks for the bytes: they never leave this class.
+	return 1024;
 }
 
 Vector<uint8_t> RenderingDeviceDriverMetal::pipeline_cache_serialize() {
-	if (!archive) {
-		return Vector<uint8_t>();
-	}
-
-	// TODO: Convert to metal-cpp when pipeline caching is re-enabled
-	// CharString path = _pipeline_get_cache_path().utf8();
-	// NS::URL *target = NS::URL::fileURLWithPath(NS::String::string(path.get_data(), NS::UTF8StringEncoding));
-	// NS::Error *error = nullptr;
-	// if (archive->serializeToURL(target, &error)) {
-	//     return Vector<uint8_t>();
-	// } else {
-	//     print_line(error->localizedDescription()->utf8String());
-	//     return Vector<uint8_t>();
-	// }
 	return Vector<uint8_t>();
 }
 
@@ -2251,30 +2324,28 @@ RDD::PipelineID RenderingDeviceDriverMetal::render_pipeline_create(
 		desc->setFragmentFunction(std::get<NS::SharedPtr<MTL::Function>>(function_or_err).get());
 	}
 
-	MTL::PipelineOption options = MTL::PipelineOptionNone;
-	MTL::BinaryArchive *arc = archive.get();
-	if (arc) {
+	NS::Error *error = nullptr;
+	NS::SharedPtr<MTL::RenderPipelineState> state;
+	if (MTL::BinaryArchive *arc = archive.get(); arc) {
 		NS::SharedPtr<NS::Array> archives = NS::TransferPtr(NS::Array::array(reinterpret_cast<NS::Object *const *>(&arc), 1)->retain());
 		desc->setBinaryArchives(archives.get());
-		if (archive_fail_on_miss) {
-			options |= MTL::PipelineOptionFailOnBinaryArchiveMiss;
+		state = NS::TransferPtr(device->newRenderPipelineState(desc.get(), MTL::PipelineOptionFailOnBinaryArchiveMiss, nullptr, &error));
+		if (state) {
+			archive_hits.increment();
 		}
 	}
-
-	NS::Error *error = nullptr;
-	pipeline->state = NS::TransferPtr(device->newRenderPipelineState(desc.get(), options, nullptr, &error));
+	if (!state && !(archive && archive_fail_on_miss)) {
+		error = nullptr;
+		state = NS::TransferPtr(device->newRenderPipelineState(desc.get(), MTL::PipelineOptionNone, nullptr, &error));
+		if (state) {
+			_archive_add(desc, [](MTL::BinaryArchive *p_archive, MTL::RenderPipelineDescriptor *p_desc, NS::Error **r_error) { return p_archive->addRenderPipelineFunctions(p_desc, r_error); });
+		}
+	}
+	pipeline->state = state;
 	pipeline->shader = shader;
 
 	ERR_FAIL_COND_V_MSG(error != nullptr, PipelineID(), String("error creating pipeline: ") + error->localizedDescription()->utf8String());
 	ERR_FAIL_COND_V_MSG(!pipeline->state, PipelineID(), "Failed to create render pipeline state");
-
-	if (arc) {
-		if (arc->addRenderPipelineFunctions(desc.get(), &error)) {
-			archive_count += 1;
-		} else {
-			print_error(error->localizedDescription()->utf8String());
-		}
-	}
 
 	return PipelineID(pipeline);
 }
@@ -2343,32 +2414,29 @@ RDD::PipelineID RenderingDeviceDriverMetal::compute_pipeline_create(ShaderID p_s
 		}
 	}
 
-	MTL::PipelineOption options = MTL::PipelineOptionNone;
-	MTL::BinaryArchive *arc = archive.get();
-	if (arc) {
+	NS::Error *error = nullptr;
+	NS::SharedPtr<MTL::ComputePipelineState> state;
+	if (MTL::BinaryArchive *arc = archive.get(); arc) {
 		NS::SharedPtr<NS::Array> archives = NS::TransferPtr(NS::Array::array(reinterpret_cast<NS::Object *const *>(&arc), 1)->retain());
 		desc->setBinaryArchives(archives.get());
-		if (archive_fail_on_miss) {
-			options |= MTL::PipelineOptionFailOnBinaryArchiveMiss;
+		state = NS::TransferPtr(device->newComputePipelineState(desc.get(), MTL::PipelineOptionFailOnBinaryArchiveMiss, nullptr, &error));
+		if (state) {
+			archive_hits.increment();
 		}
 	}
-
-	NS::Error *error = nullptr;
-	NS::SharedPtr<MTL::ComputePipelineState> state = NS::TransferPtr(device->newComputePipelineState(desc.get(), options, nullptr, &error));
+	if (!state && !(archive && archive_fail_on_miss)) {
+		error = nullptr;
+		state = NS::TransferPtr(device->newComputePipelineState(desc.get(), MTL::PipelineOptionNone, nullptr, &error));
+		if (state) {
+			_archive_add(desc, [](MTL::BinaryArchive *p_archive, MTL::ComputePipelineDescriptor *p_desc, NS::Error **r_error) { return p_archive->addComputePipelineFunctions(p_desc, r_error); });
+		}
+	}
 	ERR_FAIL_COND_V_MSG(error != nullptr, PipelineID(), String("error creating pipeline: ") + error->localizedDescription()->utf8String());
 	ERR_FAIL_COND_V_MSG(!state, PipelineID(), "Failed to create compute pipeline state");
 
 	MDComputePipeline *pipeline = new MDComputePipeline(state);
 	pipeline->compute_state.local = shader->local;
 	pipeline->shader = shader;
-
-	if (arc) {
-		if (arc->addComputePipelineFunctions(desc.get(), &error)) {
-			archive_count += 1;
-		} else {
-			print_error(error->localizedDescription()->utf8String());
-		}
-	}
 
 	return PipelineID(pipeline);
 }
