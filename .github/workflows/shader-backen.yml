@@ -1,5 +1,7 @@
-# Translates the shaders of the game Auenwacht for the Mac, which only a Mac can do. The result lies at the run as artifact.
-# It belongs to ~/.cache/auenwacht-farben/Mac.zip, from where packen.sh of the game puts it into the parcel.
+# Translates the shaders of the game Auenwacht ahead. Our Godot has changed some of its own shader texts, and they are part of
+# the key every translated shader is found by: What the official editor bakes, our templates never find. So the editor is built
+# from this very branch first. Only a Mac can bake for the Mac, the result lies at the run as shader-mac and belongs to
+# ~/.cache/auenwacht-farben/Mac.zip. For Linux the game bakes by itself (packen.sh), with the editor that lies here as editor-linux.
 name: Shaders
 on:
   workflow_dispatch:
@@ -7,9 +9,6 @@ on:
       ref:
         description: Branch or commit of mxzinke/auenwacht
         default: handwerk-und-fehde
-  push:
-    branches: ["auenwacht-*"]
-    paths: [".github/workflows/shader-backen.yml"]
 permissions:
   contents: read
 concurrency:
@@ -17,17 +16,31 @@ concurrency:
   cancel-in-progress: true
 jobs:
   bake:
-    # The same machine and Xcode as in auenwacht.yml.
-    runs-on: macos-15
-    timeout-minutes: 60
-    env:
-      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
-      EDITOR_SHA512: 3df1db4f3b3ecfaf9d759166e3129881a3cf88e3c2ad9190cbd6d7831c42826aa13aa468e71d83c27368c6fabd0f5689b6902ce3ce350e60a04ac081ae8991b5
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: mac
+            runner: macos-15
+            flags: platform=macos arch=arm64 vulkan=no angle=no
+            built: godot.macos.editor.arm64
+          - name: linux
+            runner: ubuntu-22.04
+            flags: platform=linuxbsd arch=x86_64
+            built: godot.linuxbsd.editor.x86_64
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: matrix.name == 'mac'
+        with:
           repository: mxzinke/auenwacht
           ref: ${{ inputs.ref || 'handwerk-und-fehde' }}
+          path: auenwacht
           persist-credentials: false
           # Shaders and tools, not the pictures and sounds.
           sparse-checkout: |
@@ -35,22 +48,47 @@ jobs:
             spiel/bild/src
             spiel/godot/natur
             spiel/godot/shader
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .scons_cache
+          key: editor-${{ matrix.name }}-${{ github.sha }}
+          restore-keys: editor-${{ matrix.name }}-
       - name: Tools
         run: |
-          xcodebuild -version
-          xcrun -sdk macosx metal --version || xcodebuild -downloadComponent MetalToolchain
-          curl -sfL --retry 3 -o "$RUNNER_TEMP/editor.zip" https://github.com/godotengine/godot/releases/download/4.8-stable/Godot_v4.8-stable_macos.arm64.zip
-          echo "$EDITOR_SHA512  $RUNNER_TEMP/editor.zip" | shasum -a 512 -c -
-          unzip -q "$RUNNER_TEMP/editor.zip" -d "$RUNNER_TEMP/editor"
-          echo "GODOT=$(ls -d "$RUNNER_TEMP"/editor/*.app/Contents/MacOS/* | head -1)" >> "$GITHUB_ENV"
+          if [ "$RUNNER_OS" = macOS ]; then
+            sudo xcode-select -s /Applications/Xcode_26.3.app
+            xcrun -sdk macosx metal --version || xcodebuild -downloadComponent MetalToolchain
+          fi
+          if [ "$RUNNER_OS" = Linux ]; then sudo apt-get update -q && sudo apt-get install -yq libwayland-bin; fi
+          python3 -m venv "$RUNNER_TEMP/py"
+          "$RUNNER_TEMP/py/bin/pip" install --quiet scons==4.11.1 'zstandard; python_version < "3.14"'
+          echo "$RUNNER_TEMP/py/bin" >> "$GITHUB_PATH"
+      - name: Build
+        env:
+          FLAGS: ${{ matrix.flags }}
+          # The same as in the templates, see auenwacht.yml.
+          GODOT_SHADER_HASH: 6b1d9928daae3867beddb1110a99468b4b09cf34
+        run: scons $FLAGS target=editor production=no lto=none debug_symbols=no accesskit=no cache_path="$GITHUB_WORKSPACE/.scons_cache" cache_limit=4 redirect_build_objects=no
       - name: Bake
+        if: matrix.name == 'mac'
         run: |
           mkdir out
-          spiel/werkzeug/shaderbacken Mac "$PWD/out/Mac.zip"
+          export GODOT="$PWD/bin/${{ matrix.built }}"
+          export GODOT_SHADERS=$(git rev-parse HEAD:servers/rendering/renderer_rd/shaders)
+          codesign --force --sign - "$GODOT"
+          auenwacht/spiel/werkzeug/shaderbacken Mac "$PWD/out/Mac.zip"
           unzip -p out/Mac.zip stand.txt
+      - name: Editor
+        if: matrix.name == 'linux'
+        run: |
+          mkdir out
+          strip "bin/${{ matrix.built }}"
+          "bin/${{ matrix.built }}" --headless --version
+          cp "bin/${{ matrix.built }}" out/linux_editor.x86_64
+          git rev-parse HEAD:servers/rendering/renderer_rd/shaders > out/linux_editor.txt
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: shader-mac
-          path: out/Mac.zip
+          name: ${{ matrix.name == 'mac' && 'shader-mac' || 'editor-linux' }}
+          path: out/
           if-no-files-found: error
           retention-days: 90
